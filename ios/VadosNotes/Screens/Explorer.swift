@@ -62,6 +62,7 @@ struct ExplorerOverlay: View {
     @Environment(\.screenInsets) private var insets
     @StateObject private var model = ExplorerModel()
     @FocusState private var isRenameFocused: Bool
+    @State private var isPanelShown = false
     let screenSize: CGSize
 
     static let panelWidth: CGFloat = 380
@@ -69,12 +70,22 @@ struct ExplorerOverlay: View {
     static let rowHeight: CGFloat = 40
     static let hoverExpandSeconds: Double = 0.6
     static let smallCircleSize: CGFloat = 36
+    static let shadowReach: CGFloat = 48
 
     private var panelWidth: CGFloat {
         min(Self.panelWidth, screenSize.width - Self.panelMargin * 2)
     }
 
     private var isOpen: Bool { navigator.isExplorerOpen }
+
+    private var hiddenOffset: CGFloat {
+        -(panelWidth + Self.panelMargin * 2 + max(insets.leading, insets.trailing) + Self.shadowReach)
+    }
+
+    private var currentTint: Color {
+        guard let currentFolderId else { return Palette.textBody }
+        return Color(hex: Looks.folder(library.notebook(currentFolderId)).color)
+    }
 
     private var currentFolderId: String? {
         switch navigator.route {
@@ -105,15 +116,26 @@ struct ExplorerOverlay: View {
                 .padding(.top, Self.panelMargin + insets.top)
                 .padding(.bottom, Self.panelMargin + insets.bottom)
                 .padding(.leading, Self.panelMargin + insets.leading)
-                .offset(x: isOpen ? 0 : -(panelWidth + Self.panelMargin * 2 + insets.leading))
+                .offset(x: isOpen ? 0 : hiddenOffset)
                 .animation(isOpen ? Motion.backOut(Motion.explorerEnterMilliseconds) : Motion.powerTwoIn(Motion.explorerLeaveMilliseconds), value: isOpen)
+                .opacity(isPanelShown ? 1 : 0)
                 .allowsHitTesting(isOpen)
             if let drag = model.drag {
                 ghost(drag)
             }
         }
         .frame(width: screenSize.width, height: screenSize.height)
+        .onAppear { isPanelShown = isOpen }
         .onChange(of: isOpen) { _, open in
+            if open {
+                isPanelShown = true
+            } else {
+                DispatchQueue.main.asyncAfter(deadline: .now() + Double(Motion.explorerLeaveMilliseconds) / 1000) {
+                    if !navigator.isExplorerOpen {
+                        isPanelShown = false
+                    }
+                }
+            }
             if open {
                 revealCurrent()
                 startRequestedMove()
@@ -199,13 +221,13 @@ struct ExplorerOverlay: View {
                 .background(Capsule().fill(Palette.accent))
                 .contentTransition(.numericText())
             Spacer(minLength: 0)
-            smallCircle(glyph: "folder_add", tint: Palette.create, label: "New folder") { createFolder(in: currentFolderId) }
-            smallCircle(glyph: "note_add", tint: Palette.create, label: "New note", isEnabled: currentFolderId != nil) {
+            smallCircle(glyph: "folder_add", tint: currentTint, label: "New folder") { createFolder(in: currentFolderId) }
+            smallCircle(glyph: "note_add", tint: currentTint, label: "New note", isEnabled: currentFolderId != nil) {
                 if let currentFolderId {
                     createNote(in: currentFolderId)
                 }
             }
-            RoundIconButton(glyph: "close") { navigator.closeExplorer() }
+            RoundIconButton(glyph: "close", color: currentTint) { navigator.closeExplorer() }
                 .accessibilityLabel("Close explorer")
         }
         .padding(.leading, 22)

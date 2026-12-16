@@ -17,8 +17,7 @@ export function applyDesignVariables(root) {
     }
     root.style.setProperty("--page-outside", tokens.page.outside)
     const title = tokens.title
-    root.style.setProperty("--title-backdrop", `rgba(0, 0, 0, ${title.backdrop_opacity})`)
-    root.style.setProperty("--title-backdrop-radius", `${title.backdrop_radius}px`)
+    root.style.setProperty("--title-shadow", `0 0 ${title.shadow_radius}px rgba(0, 0, 0, ${title.shadow_opacity}), 0 1px ${title.shadow_radius / 3}px rgba(0, 0, 0, ${title.shadow_opacity * 0.6})`)
     root.style.setProperty("--title-backdrop-padding", `${title.backdrop_padding_vertical}px ${title.backdrop_padding_horizontal}px`)
     root.style.setProperty("--title-lines", String(title.lines))
     root.style.setProperty("--tile-name-lines", String(title.tile_name_lines))

@@ -152,8 +152,8 @@ export class TopBar {
         this.redo = roundIconButton({ glyphName: "redo", label: "Redo", color: tokens.semantic.redo, action: () => this.step(false) })
         this.undo.hidden = true
         this.redo.hidden = true
-        this.leading = create("div", "top-bar-controls top-bar-leading", this.explorerButton, this.viewAll)
-        this.controls = create("div", "top-bar-controls", this.settings, this.undo, this.redo, this.back)
+        this.leading = create("div", "top-bar-controls top-bar-leading", this.back, this.viewAll)
+        this.controls = create("div", "top-bar-controls", this.settings, this.undo, this.redo, this.explorerButton)
         this.right = create("div", "top-bar-right", this.searchHost, this.controls)
         this.element.append(this.leading, this.left, this.right)
         this.folderTitle = null

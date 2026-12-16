@@ -80,6 +80,7 @@ struct GridScreen: View {
     @State private var arrangedFolders: [String]?
     @State private var arrangedNotes: [String]?
     @State private var openGroups: Set<String> = []
+    @State private var menuSelectedId: String?
     @State private var isSwipeSpent = false
 
     private let folderColumns = [GridItem(.adaptive(minimum: 230, maximum: 320), spacing: 18, alignment: .top)]
@@ -88,6 +89,7 @@ struct GridScreen: View {
     private static let noteColumnWidth: CGFloat = 170
     private static let folderColumnWidth: CGFloat = 230
     private static let tileSpacing: CGFloat = 18
+    private static let groupTrayInset: CGFloat = 14
     private static let slotReach: CGFloat = 48
     private static let groupSwipeDistance: CGFloat = 24
 
@@ -301,8 +303,11 @@ struct GridScreen: View {
                 onMenu: { point in showGroupMenu(group, at: point) },
                 card: { id in groupCard(id, isFolders: isFolders, groupId: group.id) }
             )
+            .padding(Self.groupTrayInset)
+            .background(Squircle.panel.fill(Palette.sunken.opacity(0.45)))
+            .overlay(Squircle.panel.stroke(Palette.accent.opacity(0.45), style: StrokeStyle(lineWidth: 1.5, dash: [7, 6])).allowsHitTesting(false))
             .background(areaReport("group:\(group.id)"))
-            .overlay(Squircle.panel.stroke(Palette.accent, lineWidth: 2).padding(-8).opacity(isDropTarget ? 1 : 0).allowsHitTesting(false))
+            .overlay(Squircle.panel.stroke(Palette.accent, lineWidth: 2).padding(-4).opacity(isDropTarget ? 1 : 0).allowsHitTesting(false))
             .animation(Motion.backOut(Motion.stateMilliseconds), value: isDropTarget)
             .padding(.horizontal, 28)
             .padding(.top, 18)
@@ -373,6 +378,7 @@ struct GridScreen: View {
                 isSource: drag?.id == folder.id,
                 isHidden: groupId != nil && drag?.id == folder.id && drag?.isLoose == true,
                 isTarget: drag?.target == .into(folder.id),
+                isSelected: isMenuSelected(folder.id),
                 callbacks: callbacks(kind: .folder, id: folder.id, groupId: groupId, isDraggable: isDraggable, onTap: { _ in navigator.go(.notebook(folder.id)) }, onMenu: { showFolderMenu(folder.id, at: $0) })
             ))
     }
@@ -386,6 +392,7 @@ struct GridScreen: View {
                 isSource: drag?.id == page.id,
                 isHidden: groupId != nil && drag?.id == page.id && drag?.isLoose == true,
                 isTarget: false,
+                isSelected: isMenuSelected(page.id),
                 callbacks: callbacks(kind: .note, id: page.id, groupId: groupId, isDraggable: isDraggable, onTap: { frame in navigator.go(.page(notebookId: page.notebook, pageId: page.id), from: frame) }, onMenu: { showNoteMenu(page.id, at: $0) })
             ))
     }
@@ -597,8 +604,13 @@ struct GridScreen: View {
         }
     }
 
+    private func isMenuSelected(_ id: String) -> Bool {
+        menuSelectedId == id && menu.isPresented
+    }
+
     private func showFolderMenu(_ folderId: String, at point: CGPoint) {
         guard let folder = library.notebook(folderId) else { return }
+        menuSelectedId = folderId
         let slots = MenuSlot.fromTokens(Tokens.shared.menus.notebook + Tokens.shared.menus.grouping, title: { menuTitle($0, memberId: folderId) }, perform: { action in
             switch action {
             case "rename": navigator.show(.renameFolder(folderId))
@@ -614,6 +626,7 @@ struct GridScreen: View {
 
     private func showNoteMenu(_ pageId: String, at point: CGPoint) {
         guard let page = library.page(pageId) else { return }
+        menuSelectedId = pageId
         let isReadOnly = library.isReadOnly(pageId)
         let slots = MenuSlot.fromTokens(Tokens.shared.menus.pageTile + Tokens.shared.menus.grouping, title: { menuTitle($0, memberId: pageId) }, isEnabled: { action in action == "delete_page" || action == "group" || !isReadOnly }, perform: { action in
             switch action {
@@ -654,6 +667,7 @@ private struct TileBehaviour: ViewModifier {
     let isSource: Bool
     let isHidden: Bool
     let isTarget: Bool
+    var isSelected = false
     let callbacks: TileCallbacks
 
     @State private var isPressed = false
@@ -663,8 +677,18 @@ private struct TileBehaviour: ViewModifier {
         interaction.onPress = { pressed in isPressed = pressed }
         return content
             .modifier(HoldPop(isPressed: isPressed))
-            .scaleEffect(isTarget ? 1.04 : 1)
+            .scaleEffect(isTarget ? 1.04 : isSelected ? 1.02 : 1)
             .overlay(Squircle.panel.stroke(Palette.accent, lineWidth: 2).opacity(isTarget ? 1 : 0))
+            .overlay(
+                Squircle.panel
+                    .stroke(Palette.accent, lineWidth: isSelected ? 2.5 : 1.5)
+                    .padding(-5)
+                    .opacity(isSelected ? 1 : isPressed ? 0.55 : 0)
+                    .allowsHitTesting(false)
+            )
+            .shadow(color: Palette.accent.opacity(isSelected ? 0.25 : 0), radius: 14)
+            .animation(Motion.powerTwoOut(Motion.pressMilliseconds), value: isPressed)
+            .animation(Motion.backOut(Motion.stateMilliseconds), value: isSelected)
             .opacity(isHidden ? 0 : isSource ? 0.25 : 1)
             .overlay(TileInteraction(callbacks: interaction))
             .background(GeometryReader { proxy in Color.clear.preference(key: TileFramesKey.self, value: isDraggable ? [key: proxy.frame(in: .global)] : [:]) })
@@ -844,7 +868,7 @@ struct PageThumbnail: View {
 
     private var cacheKey: String {
         let imports = page.elements.contains { $0.type == .importPage } ? ImportImages.revision : 0
-        return "cell-\(page.id)-\(page.updated.timeIntervalSince1970)-\(page.extent.columns)x\(page.extent.rows)-\(preferences.showsGuides)-\(preferences.showsDividers)-\(preferences.paperStyle.rawValue)-\(imports)"
+        return "cell-\(page.id)-\(page.updated.timeIntervalSince1970)-\(page.extent.columns)x\(page.extent.rows)-\(preferences.showsGuides)-\(preferences.showsDividers)-\(preferences.paperStyle(for: page).rawValue)-\(imports)"
     }
 
     private var key: String {
@@ -884,7 +908,7 @@ struct PageThumbnail: View {
             image = cached
             return
         }
-        let options = RenderOptions(showsGuides: preferences.showsGuides, showsDividers: preferences.showsDividers, paperStyle: preferences.paperStyle, pixelScale: UIScreen.main.scale)
+        let options = RenderOptions(showsGuides: preferences.showsGuides, showsDividers: preferences.showsDividers, paperStyle: preferences.paperStyle(for: page), pixelScale: UIScreen.main.scale)
         let shown = page
         Thumbnails.shared.render(key: sizedKey, draw: { PageRenderer.cellThumbnail(of: shown, cell: CellPosition(column: 0, row: 0), size: size, options: options) }) { rendered in
             guard renderedKey == shownKey else { return }

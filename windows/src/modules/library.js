@@ -25,6 +25,7 @@ import {
     notebookPath,
     pagePath,
     removingCell,
+    roundedPoint,
     repositoryPathKind,
     scaledElement,
     schemaVersion,
@@ -33,6 +34,7 @@ import {
     tombstone,
     translatedElement,
 } from "./model.js"
+import { activeTextSnap } from "./preferences.js"
 import { fittedText, rhythmFontSize } from "./renderer.js"
 import { deviceIdentity, loadFiles, readSetting, readSyncState, writeFile, writeSetting } from "./storage.js"
 import { tokens } from "./tokens.js"
@@ -607,6 +609,18 @@ export class Library {
         this.record({ before: [element], after: [updated] }, pageId)
     }
 
+    updateLine(elementId, pageId, points) {
+        const page = this.page(pageId)
+        const element = page?.elements.find((candidate) => candidate.id === elementId)
+        const shown = points.map(roundedPoint)
+        if (!page || this.isReadOnly(pageId) || !element || element.deleted || element.type !== "stroke" || element.shape || element.points?.length !== 2 || shown.length !== 2 || JSON.stringify(element.points) === JSON.stringify(shown)) {
+            return
+        }
+        const updated = { ...element, points: shown, updated: this.timestamp(), device: this.device }
+        this.applyElement(pageId, updated)
+        this.record({ before: [element], after: [updated] }, pageId)
+    }
+
     addStrokes(pageId, tool, color, pieces, width = tokens.tools[tool].width) {
         const page = this.page(pageId)
         const shown = pieces.filter((points) => points.length > 0)
@@ -657,6 +671,19 @@ export class Library {
         }
     }
 
+    clearCells(pageId, cells) {
+        const page = this.page(pageId)
+        if (!page || this.isReadOnly(pageId) || cells.length === 0) {
+            return
+        }
+        const keys = new Set(cells.map(({ column, row }) => `${column}:${row}`))
+        const ids = page.elements.filter((element) => {
+            const bounds = element.deleted ? null : elementBounds(element)
+            return bounds && keys.has(`${Math.floor((bounds.x + bounds.width / 2) / cellWidth)}:${Math.floor((bounds.y + bounds.height / 2) / cellHeight)}`)
+        }).map((element) => element.id)
+        this.erase(ids, pageId)
+    }
+
     replaceStrokes(pageId, replacements) {
         const page = this.page(pageId)
         if (!page || this.isReadOnly(pageId)) {
@@ -691,7 +718,7 @@ export class Library {
         if (!page || !element || element.deleted || this.isReadOnly(pageId)) {
             return
         }
-        const moved = { ...fittedText({ ...element, box }, page.extent), updated: this.timestamp(), device: this.device }
+        const moved = { ...fittedText({ ...element, box }, page.extent, activeTextSnap() === "absolute"), updated: this.timestamp(), device: this.device }
         this.applyElement(pageId, moved)
         this.record({ before: [element], after: [moved] }, pageId)
     }
@@ -709,7 +736,7 @@ export class Library {
                 continue
             }
             const transformed = transform(element)
-            const changed = transformed && transformed.type === "text" && isFitted ? fittedText(transformed, page.extent) : transformed
+            const changed = transformed && transformed.type === "text" && isFitted ? fittedText(transformed, page.extent, activeTextSnap() === "absolute") : transformed
             if (!changed) {
                 continue
             }
@@ -783,7 +810,7 @@ export class Library {
             return
         }
         this.finishText()
-        let fitted = fittedText(element, page.extent)
+        let fitted = fittedText(element, page.extent, activeTextSnap() === "absolute")
         if (JSON.stringify(fitted) !== JSON.stringify(element)) {
             fitted = { ...fitted, updated: this.timestamp(), device: this.device }
             this.applyElement(pageId, fitted)

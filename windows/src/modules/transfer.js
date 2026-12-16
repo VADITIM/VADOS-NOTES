@@ -46,6 +46,7 @@ export function transferSheet(app, request) {
     const placements = { export: new Map(), import: new Map() }
     let gesture = null
     let chosenPdfPage = null
+    let focusedCell = null
 
     const isViewing = () => mode === "view"
     const placed = () => placements[mode] ?? new Map()
@@ -154,6 +155,7 @@ export function transferSheet(app, request) {
     const modeControl = segmented([{ value: "view", title: "View all" }, { value: "export", title: "Export" }, { value: "import", title: "Import" }], mode, (value) => {
         mode = value
         chosenPdfPage = null
+        focusedCell = null
         render(true)
         if (mode === "import" && !document_) {
             choose()
@@ -169,7 +171,7 @@ export function transferSheet(app, request) {
             return document_.inverted.length > 0 && document_.inverted.every(Boolean)
         }
         const imports = noteImports()
-        return imports.length > 0 && imports.every((element) => isImportInverted(element, preferences.paperStyle() === "dark"))
+        return imports.length > 0 && imports.every((element) => isImportInverted(element, preferences.pageStyle(page()) === "dark"))
     }
     const appearanceControl = segmented([{ value: false, title: "Normal" }, { value: true, title: "Inverted" }], isShowingInverted(), (isInverted) => {
         if (document_) {
@@ -222,6 +224,35 @@ export function transferSheet(app, request) {
     const growColumn = growZone(true)
     const growRow = growZone(false)
     const confirm = slabButton("Export", tokens.semantic.import, () => submit())
+    const styleToggle = create("button", "transfer-style-toggle")
+    pressable(styleToggle)
+    styleToggle.addEventListener("click", () => {
+        if (!isEditable) {
+            return
+        }
+        const next = preferences.pageStyle(page()) === "dark" ? "light" : "dark"
+        library.updatePage(request.pageId, { style: next })
+    })
+    const paintStyleToggle = () => {
+        const isDark = preferences.pageStyle(page()) === "dark"
+        const shown = isDark ? "moon" : "sun"
+        if (styleToggle.dataset.glyph !== shown) {
+            styleToggle.dataset.glyph = shown
+            styleToggle.replaceChildren(glyph(shown, { color: isDark ? tokens.palette.text_body : tokens.palette.accent, size: 20 }))
+        }
+        styleToggle.setAttribute("aria-label", isDark ? "Dark pages, switch this note to white" : "White pages, switch this note to dark")
+        styleToggle.hidden = !isViewing() || !isEditable
+    }
+    const filledCellKeys = () => {
+        const keys = new Set()
+        for (const element of liveElements(page())) {
+            const bounds = elementBounds(element)
+            if (bounds) {
+                keys.add(cellKey(Math.floor((bounds.x + bounds.width / 2) / cellWidth), Math.floor((bounds.y + bounds.height / 2) / cellHeight)))
+            }
+        }
+        return keys
+    }
 
     const stripList = create("div", "transfer-strip-list")
     const stripEmpty = microLabel("No pages", tokens.palette.text_muted)
@@ -257,7 +288,7 @@ export function transferSheet(app, request) {
         if (!group.live.length) {
             return group.elements.at(-1)?.inverted === true
         }
-        return group.live.every((element) => isImportInverted(element, preferences.paperStyle() === "dark"))
+        return group.live.every((element) => isImportInverted(element, preferences.pageStyle(page()) === "dark"))
     }
     const choosePdfPage = (asset, index) => {
         if (!isEditable) {
@@ -336,7 +367,7 @@ export function transferSheet(app, request) {
             return
         }
         const groups = pdfGroups()
-        const isDark = preferences.paperStyle() === "dark"
+        const isDark = preferences.pageStyle(page()) === "dark"
         const ratio = window.devicePixelRatio || 1
         for (const { asset, index, canvas } of pdfItems) {
             const group = groups.find((candidate) => candidate.asset === asset)
@@ -535,6 +566,10 @@ export function transferSheet(app, request) {
             paint(gesture.source, false)
         } else if (isViewing() && chosenPdfPage && event.type === "pointerup") {
             placeChosenPdfPage(viewedCell(gesture.source))
+        } else if (isViewing() && gesture.source.kind === "cell" && event.type === "pointerup") {
+            const key = cellKey(gesture.source.column, gesture.source.row)
+            focusedCell = focusedCell !== key && isEditable && filledCellKeys().has(key) ? key : null
+            render(false)
         }
         gesture = null
     }
@@ -565,7 +600,7 @@ export function transferSheet(app, request) {
         if (!shown) {
             return
         }
-        const options = { showsGuides: preferences.showsGuides(), showsDividers: false, paperStyle: preferences.paperStyle() }
+        const options = { showsGuides: preferences.showsGuides(), showsDividers: false, paperStyle: preferences.pageStyle(page()) }
         for (const { canvas, column, row } of cells) {
             renderCell(canvas, shown, column, row, options)
         }
@@ -598,10 +633,19 @@ export function transferSheet(app, request) {
             for (let column = 0; column < cols; column += 1) {
                 const canvas = create("canvas", "transfer-canvas")
                 const badge = create("span", "transfer-badge")
-                const element = create("div", `transfer-cell${current && row >= current.extent.rows ? " is-new" : ""}`, canvas, badge)
+                const removal = create("button", "transfer-cell-remove", glyph("close", { color: tokens.palette.text_bright, size: 14 }))
+                removal.setAttribute("aria-label", "Clear this page")
+                removal.hidden = true
+                removal.addEventListener("pointerdown", (event) => event.stopPropagation())
+                removal.addEventListener("click", (event) => {
+                    event.stopPropagation()
+                    focusedCell = null
+                    library.clearCells(request.pageId, [{ column, row }])
+                })
+                const element = create("div", `transfer-cell${current && row >= current.extent.rows ? " is-new" : ""}`, canvas, badge, removal)
                 element.dataset.column = String(column)
                 element.dataset.row = String(row)
-                cells.push({ canvas, column, row, element, badge })
+                cells.push({ canvas, column, row, element, badge, removal })
                 children.push(element)
             }
         }
@@ -674,7 +718,15 @@ export function transferSheet(app, request) {
         growRow.classList.toggle("is-armed", armedRemoval === false)
         const doomed = new Set(viewing && armedRemoval !== null ? lastCells(armedRemoval) : [])
         grid.classList.toggle("is-viewing", viewing)
-        for (const { element, badge, column, row } of cells) {
+        const filled = viewing && focusedCell ? filledCellKeys() : null
+        if (focusedCell && !filled?.has(focusedCell)) {
+            focusedCell = null
+        }
+        paintStyleToggle()
+        for (const { element, badge, column, row, removal } of cells) {
+            const isFocused = focusedCell === cellKey(column, row)
+            element.classList.toggle("is-focused", isFocused)
+            removal.hidden = !isFocused
             const placement = viewing ? null : placed().get(cellKey(column, row))
             element.classList.toggle("is-doomed", doomed.has(cellKey(column, row)))
             element.classList.toggle("is-selected", Boolean(placement))
@@ -709,7 +761,7 @@ export function transferSheet(app, request) {
         }
         if (mode === "export") {
             setEnabled(confirm, false)
-            await exportCells(current, library.noteTitle(current), ordered, { showsGuides: preferences.showsGuides(), showsDividers: preferences.showsDividers(), paperStyle: preferences.paperStyle() })
+            await exportCells(current, library.noteTitle(current), ordered, { showsGuides: preferences.showsGuides(), showsDividers: preferences.showsDividers(), paperStyle: preferences.pageStyle(page()) })
             app.navigator.show(null)
             return
         }
@@ -719,7 +771,7 @@ export function transferSheet(app, request) {
         }
     }
 
-    const header = create("div", "transfer-header", modeControl, appearanceControl, confirm)
+    const header = create("div", "transfer-header", modeControl, appearanceControl, confirm, styleToggle)
     const body = create("div", "transfer-body", pdfColumn, strip, grid)
     const module = create("div", "settings-module transfer-module", create("div", "settings-module-header", microLabel(page() ? library.noteTitle(page()) : "Note")), header, body)
     squircle(module, { radius: squircleRadius.panel, fill: tokens.palette.panel_solid, border: tokens.palette.border })

@@ -254,7 +254,7 @@ function noteTile(page, title, caption) {
             thumbnail.getContext("2d").drawImage(cached, 0, 0)
             return
         }
-        renderCell(thumbnail, current, 0, 0, { showsGuides: preferences.showsGuides(), showsDividers: preferences.showsDividers(), paperStyle: preferences.paperStyle() })
+        renderCell(thumbnail, current, 0, 0, { showsGuides: preferences.showsGuides(), showsDividers: preferences.showsDividers(), paperStyle: preferences.pageStyle(current) })
         storeThumbnail(key, thumbnail)
     }
     const render = () => {
@@ -267,7 +267,7 @@ function noteTile(page, title, caption) {
         const fittedWidth = Math.min(width, height * ratio)
         const fittedHeight = fittedWidth / ratio
         const imports = current.elements.some((element) => element.type === "import") ? importsRevision() : 0
-        const key = `${current.id}|${current.updated}|${current.extent.cols}x${current.extent.rows}|${preferences.showsGuides()}|${preferences.showsDividers()}|${preferences.paperStyle()}|${preferences.writingFont()}|${fittedWidth}|${fittedHeight}|${window.devicePixelRatio || 1}|${imports}`
+        const key = `${current.id}|${current.updated}|${current.extent.cols}x${current.extent.rows}|${preferences.showsGuides()}|${preferences.showsDividers()}|${preferences.pageStyle(current)}|${preferences.writingFont()}|${fittedWidth}|${fittedHeight}|${window.devicePixelRatio || 1}|${imports}`
         if (key === renderedKey) {
             return
         }
@@ -636,7 +636,7 @@ export class GridScreen {
                 this.stacks.set(key, stack)
             }
             stack.setOpen(this.openGroups.has(group.id))
-            const row = create("div", "group-row", stack.element)
+            const row = create("div", "group-row", create("div", "group-tray", stack.element))
             row.dataset.group = group.id
             row.dataset.kind = isFolders ? "folder" : "note"
             return row
@@ -1101,6 +1101,12 @@ export class GridScreen {
         }
     }
 
+    markMenuSelected(key) {
+        const holders = [...(this.content?.querySelectorAll(".tile-holder") ?? [])].filter((holder) => holder.dataset.key === key)
+        holders.forEach((holder) => holder.classList.add("is-menu-selected"))
+        return () => holders.forEach((holder) => holder.classList.remove("is-menu-selected"))
+    }
+
     showFolderMenu(folderId, point) {
         const folder = this.library.notebook(folderId)
         if (!folder) {
@@ -1119,7 +1125,7 @@ export class GridScreen {
                 }
             },
         })
-        this.app.menu.present(slots, point, folder.title)
+        this.app.menu.present(slots, point, folder.title, this.markMenuSelected(`folder:${folderId}`))
     }
 
     showNoteMenu(pageId, point) {
@@ -1142,7 +1148,7 @@ export class GridScreen {
                 }
             },
         })
-        this.app.menu.present(slots, point, this.library.noteTitle(page))
+        this.app.menu.present(slots, point, this.library.noteTitle(page), this.markMenuSelected(`note:${pageId}`))
     }
 
     showGroupMenu(group, point) {

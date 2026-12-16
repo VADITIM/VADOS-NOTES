@@ -257,6 +257,7 @@ public struct PageHeader: Codable, Equatable, Sendable {
     public var icon: String?
     public var order: Int?
     public var group: String?
+    public var style: String?
 
     enum CodingKeys: String, CodingKey {
         case schemaVersion = "schema_version"
@@ -272,9 +273,10 @@ public struct PageHeader: Codable, Equatable, Sendable {
         case icon
         case order
         case group
+        case style
     }
 
-    public init(schemaVersion: Int = Page.currentSchemaVersion, id: String, notebook: String, updated: Date, device: String, deleted: Bool = false, extent: Extent = .single, extentUpdated: Date? = nil, title: String? = nil, color: String? = nil, icon: String? = nil, order: Int? = nil, group: String? = nil) {
+    public init(schemaVersion: Int = Page.currentSchemaVersion, id: String, notebook: String, updated: Date, device: String, deleted: Bool = false, extent: Extent = .single, extentUpdated: Date? = nil, title: String? = nil, color: String? = nil, icon: String? = nil, order: Int? = nil, group: String? = nil, style: String? = nil) {
         self.schemaVersion = schemaVersion
         self.id = id
         self.notebook = notebook
@@ -288,6 +290,7 @@ public struct PageHeader: Codable, Equatable, Sendable {
         self.icon = icon
         self.order = order
         self.group = group
+        self.style = style
     }
 }
 
@@ -307,6 +310,7 @@ public struct Page: Codable, Equatable, Identifiable, Sendable {
     public var icon: String?
     public var order: Int?
     public var group: String?
+    public var style: String?
     public var elements: [Element]
 
     enum CodingKeys: String, CodingKey {
@@ -323,6 +327,7 @@ public struct Page: Codable, Equatable, Identifiable, Sendable {
         case icon
         case order
         case group
+        case style
         case elements
     }
 
@@ -340,11 +345,12 @@ public struct Page: Codable, Equatable, Identifiable, Sendable {
         icon = header.icon
         order = header.order
         group = header.group
+        style = header.style
         self.elements = elements
     }
 
     public var header: PageHeader {
-        PageHeader(schemaVersion: schemaVersion, id: id, notebook: notebook, updated: updated, device: device, deleted: deleted, extent: extent, extentUpdated: extentUpdated, title: title, color: color, icon: icon, order: order, group: group)
+        PageHeader(schemaVersion: schemaVersion, id: id, notebook: notebook, updated: updated, device: device, deleted: deleted, extent: extent, extentUpdated: extentUpdated, title: title, color: color, icon: icon, order: order, group: group, style: style)
     }
 
     public var liveElements: [Element] {

@@ -4,7 +4,8 @@ import { glyph } from "./shapes.js"
 import { tokens } from "./tokens.js"
 
 const gap = 18
-const columns = 3
+const minimumColumns = 3
+const minimumCell = 160
 const shutHeight = 150
 const headingHeight = 52
 const tiltDegrees = 7
@@ -38,7 +39,7 @@ export class StackGroup {
             this.element.append(holder)
             return holder
         })
-        this.shutLabel = create("div", "stack-shut-label", create("span", "stack-title", group.title), microLabel(caption))
+        this.shutLabel = create("div", "stack-shut-label", create("span", "stack-title", group.title), create("span", "stack-group-tag", glyph("stack", { color: tokens.palette.accent, size: 14 }), microLabel(`Group · ${caption}`, tokens.palette.accent)))
         this.shutMask = create("div", "stack-shut-mask", this.shutLabel)
         this.heading = create("div", "stack-heading", glyph("stack", { color: tokens.palette.accent, size: 18 }), create("span", "stack-heading-title", group.title.toUpperCase()), microLabel(caption))
         this.heading.addEventListener("click", () => this.onToggle(false))
@@ -165,6 +166,7 @@ export class StackGroup {
             return
         }
         const count = this.group.members.length
+        const columns = Math.max(minimumColumns, Math.round((width + gap) / (minimumCell + gap)))
         const cell = Math.max(1, (width - gap * (columns - 1)) / columns)
         const height = this.cardHeight(cell)
         const shutScale = shutHeight / Math.max(1, height)

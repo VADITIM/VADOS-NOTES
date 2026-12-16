@@ -15,6 +15,32 @@ final class InkTests: XCTestCase {
         XCTAssertLessThan(smooth.count, raw.count)
     }
 
+    func testFastSparseSamplesFollowTheCurveInsteadOfCorners() {
+        let radius = 20.0
+        let raw = (0...12).map { index -> Point in
+            let angle = Double(index) / 12 * Double.pi * 1.5
+            return Point(x: 50 + radius * cos(angle), y: 50 + radius * sin(angle))
+        }
+        let smooth = Ink.smoothStroke(raw, scale: 3.5, settings: settings)
+        let interior = smooth[(smooth.count * 15 / 100)..<(smooth.count * 85 / 100)]
+        let worst = interior.map { abs(StrokeGeometry.distance($0, Point(x: 50, y: 50)) - radius) }.max() ?? 1
+        XCTAssertLessThan(worst, 0.08)
+    }
+
+    func testOnlyLineLikeStrokesStraighten() {
+        let wobbly = (0..<60).map { Point(x: Double($0), y: sin(Double($0) / 4) * 0.8) }
+        let corner = (0..<30).map { Point(x: Double($0), y: 0) } + (0..<30).map { Point(x: 29, y: Double($0)) }
+        let word = (0..<400).map { index in Point(x: 10 + Double(index) * 0.2 + 3 * cos(Double(index) / 6), y: 50 + 4 * sin(Double(index) / 6)) }
+        XCTAssertTrue(Ink.isLineLike(wobbly, deviationShare: 0.2, detourShare: 1.25))
+        XCTAssertFalse(Ink.isLineLike(corner, deviationShare: 0.2, detourShare: 1.25))
+        XCTAssertFalse(Ink.isLineLike(word, deviationShare: 0.2, detourShare: 1.25))
+    }
+
+    func testTurningAwayReleasesAStraightenedLine() {
+        XCTAssertTrue(Ink.leavesLine(start: Point(x: 0, y: 0), bend: Point(x: 30, y: 0), point: Point(x: 30, y: 15), share: 0.45))
+        XCTAssertFalse(Ink.leavesLine(start: Point(x: 0, y: 0), bend: Point(x: 30, y: 0), point: Point(x: 45, y: 3), share: 0.45))
+    }
+
     func testAxisSnapStraightensNearlyLevelLines() {
         XCTAssertEqual(Ink.axisSnapped(start: Point(x: 0, y: 0), end: Point(x: 100, y: 8), degrees: 7), Point(x: 100, y: 0))
         XCTAssertEqual(Ink.axisSnapped(start: Point(x: 0, y: 0), end: Point(x: 6, y: 90), degrees: 7), Point(x: 0, y: 90))

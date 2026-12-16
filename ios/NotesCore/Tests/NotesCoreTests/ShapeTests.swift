@@ -46,6 +46,56 @@ final class ShapeTests: XCTestCase {
         XCTAssertEqual(xs.count, 2, "an almost level rectangle snaps to the axes")
     }
 
+    func testAnAlmostSquareRectangleBecomesASquare() throws {
+        let shape = try XCTUnwrap(ShapeRecognizer.recognize(traced([Point(x: 20, y: 20), Point(x: 70, y: 20), Point(x: 70, y: 72), Point(x: 20, y: 72)])))
+        XCTAssertEqual(shape.name, "rectangle")
+        let first = StrokeGeometry.distance(shape.anchors[0], shape.anchors[1])
+        let second = StrokeGeometry.distance(shape.anchors[1], shape.anchors[2])
+        XCTAssertEqual(first, second, accuracy: 0.05)
+    }
+
+    func testAShapeThatOvershootsItsStartIsStillRecognised() throws {
+        let corners = [Point(x: 20, y: 20), Point(x: 70, y: 20), Point(x: 70, y: 72), Point(x: 20, y: 72)]
+        var points = traced(corners)
+        points.removeLast()
+        for step in 0...14 {
+            points.append(Point(x: 20 + Double(step), y: 20 + wobble(step) * 0.5))
+        }
+        XCTAssertEqual(ShapeRecognizer.recognize(points)?.name, "rectangle")
+        var circle = ring(centre: Point(x: 50, y: 50), radiusX: 30, radiusY: 31)
+        circle += (1...12).map { index in
+            let angle = Double(index) / 72 * 2 * Double.pi
+            return Point(x: 50 + 30 * cos(angle), y: 50 + 31 * sin(angle))
+        }
+        XCTAssertEqual(ShapeRecognizer.recognize(circle)?.name, "circle")
+    }
+
+    func testAnOpenArcIsNotAShape() {
+        let arc = (0...120).map { index -> Point in
+            let angle = Double(index) / 120 * 1.4 * Double.pi
+            return Point(x: 50 + 30 * cos(angle), y: 50 + 30 * sin(angle))
+        }
+        XCTAssertNil(ShapeRecognizer.recognize(arc))
+    }
+
+    func testDraggingAnEdgeScalesOnlyThatAxisAboutTheOppositeEdge() throws {
+        let square = ShapeGeometry.polygon("rectangle", [Point(x: 10, y: 10), Point(x: 50, y: 10), Point(x: 50, y: 40), Point(x: 10, y: 40)])
+        let wider = try XCTUnwrap(square.resized(.right, to: Point(x: 90, y: 25)).bounds)
+        XCTAssertEqual(wider.minX, 10, accuracy: 0.02)
+        XCTAssertEqual(wider.maxX, 90, accuracy: 0.02)
+        XCTAssertEqual(wider.height, 30, accuracy: 0.02)
+        let taller = try XCTUnwrap(square.resized(.top, to: Point(x: 30, y: -20)).bounds)
+        XCTAssertEqual(taller.maxY, 40, accuracy: 0.02)
+        XCTAssertEqual(taller.minY, -20, accuracy: 0.02)
+        XCTAssertEqual(taller.width, 40, accuracy: 0.02)
+        let flattened = try XCTUnwrap(square.resized(.left, to: Point(x: 80, y: 25)).bounds)
+        XCTAssertEqual(flattened.width, ShapeGeometry.minimumSide, accuracy: 0.02)
+        let circle = ShapeGeometry.ellipse("circle", center: Point(x: 50, y: 50), radiusX: 20, radiusY: 20)
+        let oval = try XCTUnwrap(circle.resized(.bottom, to: Point(x: 50, y: 100)).bounds)
+        XCTAssertEqual(oval.minY, 30, accuracy: 0.1)
+        XCTAssertEqual(oval.maxY, 100, accuracy: 0.1)
+    }
+
     func testRecognisesATriangle() throws {
         let shape = try XCTUnwrap(ShapeRecognizer.recognize(traced([Point(x: 40, y: 10), Point(x: 75, y: 70), Point(x: 5, y: 70)])))
         XCTAssertEqual(shape.name, "triangle")

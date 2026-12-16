@@ -73,11 +73,16 @@ struct PageScreen: View {
     let notebookId: String
     let pageId: String
 
+    private var paperStyle: PaperStyle {
+        preferences.paperStyle(for: library.page(pageId))
+    }
+
     @EnvironmentObject private var library: Library
     @EnvironmentObject private var navigator: Navigator
     @EnvironmentObject private var menu: MenuController
     @EnvironmentObject private var preferences: Preferences
     @Environment(\.windowPush) private var windowPush
+    @Environment(\.screenInsets) private var screenInsets
     @StateObject private var keyboard = KeyboardObserver()
     @Namespace private var ringSpace
     @State private var overlayCamera: CanvasCamera?
@@ -133,6 +138,17 @@ struct PageScreen: View {
         library.textEditing.flatMap { $0.pageId == pageId ? $0 : nil }
     }
 
+    private static let guidesToggleMargin: CGFloat = 24
+
+    private var guidesToggle: some View {
+        let isOn = preferences.showsGuides
+        return RoundIconButton(glyph: "guides", color: isOn ? Palette.accent : Palette.textMuted, isTinted: isOn) {
+            Haptics.tick()
+            preferences.setShowsGuides(!isOn)
+        }
+        .accessibilityLabel(isOn ? "Hide grid lines" : "Show grid lines")
+    }
+
     var body: some View {
         let _ = library.revision
         let _ = preferences.revision
@@ -163,6 +179,10 @@ struct PageScreen: View {
                             .transition(.popTogether)
                     }
                 }
+                guidesToggle
+                    .padding(.leading, Self.guidesToggleMargin + screenInsets.leading)
+                    .padding(.bottom, Self.guidesToggleMargin + screenInsets.bottom)
+                    .frame(width: proxy.size.width, height: proxy.size.height, alignment: .bottomLeading)
                 toolNav
                 if isColorPicking {
                     ColorPickLayer(onPick: { hex in
@@ -235,7 +255,7 @@ struct PageScreen: View {
             inkColor: inkTool.map { preferences.color($0) } ?? "#1A1A1A",
             inkWidth: inkTool.map { preferences.width($0) } ?? 0.5,
             eraserRadius: preferences.eraserRadius,
-            paperStyle: preferences.paperStyle,
+            paperStyle: paperStyle,
             writingFont: preferences.writingFont,
             showsGuides: preferences.showsGuides,
             showsDividers: preferences.showsDividers,
@@ -260,8 +280,8 @@ struct PageScreen: View {
         TextBlockEditor(
             text: session.element.content ?? "",
             zoom: camera.scale,
-            color: UIColor(hex: Palette.inkOnPaper(session.element.color ?? Tokens.shared.text.color, style: preferences.paperStyle)),
-            paperStyle: preferences.paperStyle,
+            color: UIColor(hex: Palette.inkOnPaper(session.element.color ?? Tokens.shared.text.color, style: paperStyle)),
+            paperStyle: paperStyle,
             styleRequest: textStyleRequest,
             onChange: { library.updateText($0) },
             onStyleState: { textStyleState = $0 }
@@ -308,7 +328,7 @@ struct PageScreen: View {
                 }
                 let translation = Point(x: Double(value.translation.width / camera.scale), y: Double(value.translation.height / camera.scale))
                 let height = Double(session.flatMap { PageRenderer.textRect(for: $0.element)?.height } ?? 0)
-                library.placeText(TextRhythm.placed(change(origin, translation), extent: extent, height: height))
+                library.placeText(TextRhythm.placed(change(origin, translation), extent: extent, height: height, snapsToRow: preferences.activeTextSnap == .absolute))
             }
             .onEnded { _ in
                 textDragOrigin = nil
@@ -332,6 +352,9 @@ struct PageScreen: View {
             onShapeEdit: { elementId, shape in
                 library.updateShape(elementId, on: pageId, to: shape)
             },
+            onLineEdit: { elementId, points in
+                library.updateLine(elementId, on: pageId, to: points)
+            },
             onErase: { ids in library.erase(ids, on: pageId) },
             onEraseArea: { replacements in library.replaceStrokes(on: pageId, replacements) },
             onTextTap: { point, elementId in
@@ -343,7 +366,7 @@ struct PageScreen: View {
                 if let elementId {
                     library.editText(elementId, on: pageId)
                 } else if let page = library.page(pageId) {
-                    let box = TextRhythm.placed(TextBox(x: point.x, y: point.y, width: Tokens.shared.text.boxWidth), extent: page.extent, height: Double(TextRhythm.rowGap))
+                    let box = TextRhythm.placed(TextBox(x: point.x, y: point.y, width: Tokens.shared.text.boxWidth), extent: page.extent, height: Double(TextRhythm.rowGap), snapsToRow: preferences.activeTextSnap != nil)
                     library.beginText(on: pageId, at: Point(x: box.x, y: box.y))
                 }
             },
@@ -574,7 +597,7 @@ struct PageScreen: View {
     }
 
     private func displayColor(_ tool: Tool) -> String {
-        Palette.inkOnPaper(preferences.color(tool), style: preferences.paperStyle)
+        Palette.inkOnPaper(preferences.color(tool), style: paperStyle)
     }
 
     private static func pixelCaption(_ millimetres: Double) -> String {
@@ -588,7 +611,7 @@ struct PageScreen: View {
 
     private var navGroups: [[NavItem]] {
         if let session {
-            let color = Palette.inkOnPaper(session.element.color ?? Tokens.shared.text.color, style: preferences.paperStyle)
+            let color = Palette.inkOnPaper(session.element.color ?? Tokens.shared.text.color, style: paperStyle)
             return [[
                 NavItem(id: "text-style", caption: ".md", label: "Text styles", tint: Palette.markdownTint, isTinted: true, action: { _ in toggleSubNav("text-style") }),
                 NavItem(id: "text-code", glyph: "code", label: "Code", tint: Palette.codeTint, isTinted: true, action: { _ in toggleSubNav("text-code") }),
@@ -690,19 +713,19 @@ struct PageScreen: View {
     @ViewBuilder
     private func panel(_ shownKey: String, _ orientation: NavOrientation) -> some View {
         if shownKey.hasPrefix(NavMetrics.pillPanelPrefix), let target = ColorTarget(key: String(shownKey.dropFirst(NavMetrics.pillPanelPrefix.count))), let main = variationMain {
-            VariationPanel(colors: variationColors, main: main, selected: variationSlot ?? main, orientation: orientation, display: { Color(hex: Palette.inkOnPaper($0, style: preferences.paperStyle)) }) { variation in
+            VariationPanel(colors: variationColors, main: main, selected: variationSlot ?? main, orientation: orientation, display: { Color(hex: Palette.inkOnPaper($0, style: paperStyle)) }) { variation in
                 pickVariation(variation, for: target)
             }
         } else if let key = subNavKey, let target = ColorTarget(key: key) {
-            ColorPanel(color: Palette.inkOnPaper(currentColor(target), style: preferences.paperStyle), isPicking: isColorPicking, onPick: { isColorPicking.toggle() }) { hex in
-                applyColor(Palette.inkOnPaper(hex, style: preferences.paperStyle), to: target)
+            ColorPanel(color: Palette.inkOnPaper(currentColor(target), style: paperStyle), isPicking: isColorPicking, onPick: { isColorPicking.toggle() }) { hex in
+                applyColor(Palette.inkOnPaper(hex, style: paperStyle), to: target)
             }
         }
     }
 
     private func applyPickedColor(_ hex: String) {
         guard let key = subNavKey, let target = ColorTarget(key: key) else { return }
-        applyColor(Palette.inkOnPaper(hex, style: preferences.paperStyle), to: target)
+        applyColor(Palette.inkOnPaper(hex, style: paperStyle), to: target)
     }
 
     private static func share(_ value: Double, _ range: [Double]) -> Double {
@@ -818,7 +841,7 @@ struct PageScreen: View {
                     PresetStrip(items: shownColors, orientation: orientation, isKeyedByPosition: true, onReorder: { reordered in
                         preferences.setColorPresets(reordered + colors.dropFirst(shownColors.count), for: tool)
                     }) { color, lift in
-                        SwatchButton(color: Color(hex: Palette.inkOnPaper(color, style: preferences.paperStyle)), isSelected: color.uppercased() == current, orientation: orientation, ring: ("\(target.groupPrefix)-colour-ring", ringSpace), isPanelAnchor: isVariationAnchor(color, for: target), onSelect: { chooseColor(color, for: target) }, onRemove: { preferences.removeColorPreset(color, for: tool) }, isMoving: lift.isMoving)
+                        SwatchButton(color: Color(hex: Palette.inkOnPaper(color, style: paperStyle)), isSelected: color.uppercased() == current, orientation: orientation, ring: ("\(target.groupPrefix)-colour-ring", ringSpace), isPanelAnchor: isVariationAnchor(color, for: target), onSelect: { chooseColor(color, for: target) }, onRemove: { preferences.removeColorPreset(color, for: tool) }, isMoving: lift.isMoving)
                             .transition(.elementLeave)
                     }
                     GroupEndButton(isCollapsed: areColoursCollapsed, isEnabled: areColoursCollapsed || !colors.contains(current), orientation: orientation) {
@@ -1018,7 +1041,7 @@ struct PageScreen: View {
         let heldImport = page?.liveElements.first { element in
             element.type == .importPage && PageRenderer.importRect(for: element)?.contains(CGPoint(x: pagePoint.x, y: pagePoint.y)) == true
         }
-        let isImportInverted = heldImport.map { ImportImages.shared.isInverted($0, isDark: preferences.paperStyle == .dark) } ?? false
+        let isImportInverted = heldImport.map { ImportImages.shared.isInverted($0, isDark: paperStyle == .dark) } ?? false
         let actions = ["paste", "expand_columns", "shrink_columns", "expand_rows", "shrink_rows", "toggle_guides", "toggle_dividers", "invert_import", "delete_page"]
         let slots = MenuSlot.fromTokens(
             Tokens.shared.menus.page.filter { actions.contains($0.action) },

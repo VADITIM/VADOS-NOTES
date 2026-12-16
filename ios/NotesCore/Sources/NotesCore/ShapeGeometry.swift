@@ -233,6 +233,62 @@ public struct ShapeGeometry: Codable, Equatable, Sendable {
     }
 }
 
+public enum ShapeEdge: Int, CaseIterable, Sendable {
+    case left
+    case right
+    case top
+    case bottom
+}
+
+public struct ShapeBounds: Equatable, Sendable {
+    public var minX: Double
+    public var minY: Double
+    public var maxX: Double
+    public var maxY: Double
+
+    public var width: Double { maxX - minX }
+    public var height: Double { maxY - minY }
+
+    public func middle(of edge: ShapeEdge) -> Point {
+        switch edge {
+        case .left: return Point(x: minX, y: (minY + maxY) / 2)
+        case .right: return Point(x: maxX, y: (minY + maxY) / 2)
+        case .top: return Point(x: (minX + maxX) / 2, y: minY)
+        case .bottom: return Point(x: (minX + maxX) / 2, y: maxY)
+        }
+    }
+}
+
+extension ShapeGeometry {
+    public static let minimumSide = 2.0
+
+    public var bounds: ShapeBounds? {
+        let points = outlinePoints()
+        guard let first = points.first else { return nil }
+        return points.reduce(ShapeBounds(minX: first.x, minY: first.y, maxX: first.x, maxY: first.y)) { box, point in
+            ShapeBounds(minX: min(box.minX, point.x), minY: min(box.minY, point.y), maxX: max(box.maxX, point.x), maxY: max(box.maxY, point.y))
+        }
+    }
+
+    public func resized(_ edge: ShapeEdge, to point: Point) -> ShapeGeometry {
+        guard let box = bounds else { return self }
+        switch edge {
+        case .left, .right:
+            guard box.width > 1e-9 else { return self }
+            let fixed = edge == .left ? box.maxX : box.minX
+            let reach = edge == .left ? fixed - point.x : point.x - fixed
+            let factor = max(Self.minimumSide, reach) / box.width
+            return mapped { Point(x: fixed + ($0.x - fixed) * factor, y: $0.y) }
+        case .top, .bottom:
+            guard box.height > 1e-9 else { return self }
+            let fixed = edge == .top ? box.maxY : box.minY
+            let reach = edge == .top ? fixed - point.y : point.y - fixed
+            let factor = max(Self.minimumSide, reach) / box.height
+            return mapped { Point(x: $0.x, y: fixed + ($0.y - fixed) * factor) }
+        }
+    }
+}
+
 public enum ShapeRecognizer {
     public static let minimumSize = 8.0
     public static let closingShare = 0.22
@@ -240,6 +296,8 @@ public enum ShapeRecognizer {
     public static let ellipseMeanDeviation = 0.09
     public static let ellipseLargestDeviation = 0.28
     public static let circleRatio = 0.12
+    public static let squareRatio = 0.1
+    public static let closingSearchShare = 0.5
     public static let simplifyShare = 0.055
     public static let straightCornerDegrees = 150.0
     public static let shortEdgeShare = 0.06
@@ -248,7 +306,23 @@ public enum ShapeRecognizer {
     public static let axisSnapDegrees = 8.0
     public static let polygonNames = [3: "triangle", 4: "quadrilateral", 5: "pentagon", 6: "hexagon", 7: "heptagon", 8: "octagon"]
 
-    public static func recognize(_ points: [Point]) -> ShapeGeometry? {
+    static func closedAtStart(_ points: [Point]) -> [Point] {
+        guard let first = points.first, points.count > 1 else { return points }
+        let total = Ink.length(of: points)
+        var travelled = 0.0
+        var nearest = points.count - 1
+        for index in 1..<points.count {
+            travelled += StrokeGeometry.distance(points[index - 1], points[index])
+            if travelled >= total * closingSearchShare, StrokeGeometry.distance(points[index], first) < StrokeGeometry.distance(points[nearest], first) {
+                nearest = index
+            }
+        }
+        return Array(points[0...nearest])
+    }
+
+    public static func recognize(_ stroke: [Point]) -> ShapeGeometry? {
+        guard stroke.count >= 8 else { return nil }
+        let points = closedAtStart(stroke)
         guard points.count >= 8 else { return nil }
         let xs = points.map(\.x)
         let ys = points.map(\.y)
@@ -359,10 +433,21 @@ public enum ShapeRecognizer {
         let along = Point(x: cos(heading), y: sin(heading))
         let across = Point(x: -along.y, y: along.x)
         let projections = corners.map { (u: $0.x * along.x + $0.y * along.y, v: $0.x * across.x + $0.y * across.y) }
-        let lowU = projections.map(\.u).min() ?? 0
-        let highU = projections.map(\.u).max() ?? 0
-        let lowV = projections.map(\.v).min() ?? 0
-        let highV = projections.map(\.v).max() ?? 0
+        var lowU = projections.map(\.u).min() ?? 0
+        var highU = projections.map(\.u).max() ?? 0
+        var lowV = projections.map(\.v).min() ?? 0
+        var highV = projections.map(\.v).max() ?? 0
+        let width = highU - lowU
+        let height = highV - lowV
+        if max(width, height) > 0, abs(width - height) / max(width, height) <= squareRatio {
+            let side = (width + height) / 2
+            let middleU = (lowU + highU) / 2
+            let middleV = (lowV + highV) / 2
+            lowU = middleU - side / 2
+            highU = middleU + side / 2
+            lowV = middleV - side / 2
+            highV = middleV + side / 2
+        }
         func point(_ u: Double, _ v: Double) -> Point {
             Point(x: along.x * u + across.x * v, y: along.y * u + across.y * v)
         }

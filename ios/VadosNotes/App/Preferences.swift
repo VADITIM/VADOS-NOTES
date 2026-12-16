@@ -85,6 +85,10 @@ final class Preferences: ObservableObject {
         PaperStyle(rawValue: read("paperStyle", tokens.page.defaultStyle)) ?? .dark
     }
 
+    func paperStyle(for page: Page?) -> PaperStyle {
+        page?.style.flatMap(PaperStyle.init(rawValue:)) ?? paperStyle
+    }
+
     func setPaperStyle(_ style: PaperStyle) {
         write("paperStyle", style.rawValue)
     }

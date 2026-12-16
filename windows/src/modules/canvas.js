@@ -5,21 +5,24 @@ import {
     clipToPaper,
     cutStroke,
     isInsidePaper,
+    isLineLike,
     isStrokeSwept,
     lassoTouchesArea,
+    leavesLine,
     lassoTouchesLine,
     liveElements,
     paperHeight,
     paperWidth,
     pointsBounds,
+    roundedPoint,
     smoothStroke,
     straightened,
 } from "./model.js"
 import { duration } from "./motion.js"
-import { Camera, StrokePathCache, drawPage, importRect, snappedBox, strokePath, textRect } from "./renderer.js"
+import { Camera, StrokePathCache, drawPage, importRect, outlinePath, snappedBox, strokePath, textRect } from "./renderer.js"
 import { importHolder, releaseImportHolder, subscribeImports } from "./imports.js"
 import { noteView, rememberNoteView } from "./session.js"
-import { handleAnchor, movingAnchor, movingHandle, outlinePoints, radiusForHandle, radiusHandle, recognizeShape, sameShape, shapeElementAt, withAllRadii, withRadius } from "./shapeGeometry.js"
+import { edgeMiddle, handleAnchor, isStraightLine, movingAnchor, movingHandle, outlinePoints, radiusForHandle, radiusHandle, recognizeShape, resizedShape, sameShape, shapeBounds, shapeEdges, shapeElementAt, withAllRadii, withRadius } from "./shapeGeometry.js"
 import { componentsToHex, hexComponents, inkOnPaper, tokens, withAlpha } from "./tokens.js"
 
 const fitMargin = 24
@@ -38,6 +41,9 @@ const penEraserButtons = 32
 const shapeAnchorRadius = 6
 const shapeHandleRadius = 4.5
 const shapeGrabReach = 24
+const shapeEdgeOffset = 22
+const shapeEdgeHandleLength = 18
+const shapeEdgeHandleThickness = 7
 const shapeTapReach = 14
 const shapeRadiusInset = 20
 
@@ -101,6 +107,8 @@ export class InkCanvas {
         this.multiTouch = null
         this.editingShapeId = null
         this.shapeDraft = null
+        this.lineDraft = null
+        this.penEndedEditingId = null
         this.shapeGrab = null
         this.tapSequence = null
         this.isSpaceHeld = false
@@ -161,10 +169,12 @@ export class InkCanvas {
         if (previous !== this.page) {
             this.clearPendingFeedback()
             this.refreshSelection()
-            if (previous?.id !== this.page?.id || !this.editingShape()) {
+            if (previous?.id !== this.page?.id || (!this.editingShape() && !this.editingLine())) {
                 this.endShapeEditing()
-            } else if (this.shapeDraft && !this.shapeGrab && sameShape(this.editingShape().shape, this.shapeDraft)) {
+            } else if (this.shapeDraft && !this.shapeGrab && sameShape(this.editingShape()?.shape, this.shapeDraft)) {
                 this.shapeDraft = null
+            } else if (this.lineDraft && !this.shapeGrab && JSON.stringify(this.editingLine()?.points) === JSON.stringify(this.lineDraft)) {
+                this.lineDraft = null
             }
         }
         if (previousTool && previousTool !== JSON.stringify(this.tool)) {
@@ -281,12 +291,16 @@ export class InkCanvas {
         const elements = []
         if (this.isDrawingMarker()) {
             const points = this.liveStrokePoints()
-            elements.push({ id: "live-marker", type: "stroke", layer: "marker", tool: "marker", color: this.inkColor, width: this.inkWidth, points, updated: `live-${points.length}-${points.at(-1)?.join(",")}`, deleted: false })
+            elements.push({ id: "live-marker", type: "stroke", layer: "marker", tool: "marker", color: this.inkColor, width: this.inkWidth, points, updated: `live-${points.length}-${points.at(-1)?.join(",")}`, deleted: false, ...(this.stroke?.shape ? { shape: this.stroke.shape } : {}) })
         }
         const editing = this.shapeDraft ? this.editingShape() : null
         if (editing) {
             const points = outlinePoints(this.shapeDraft)
             elements.push({ ...editing, id: `${editing.id}-draft`, points, updated: `draft-${JSON.stringify(this.shapeDraft).length}-${points.at(-2)?.join(",")}` })
+        }
+        const line = this.lineDraft ? this.editingLine() : null
+        if (line) {
+            elements.push({ ...line, id: `${line.id}-draft`, points: this.lineDraft, updated: `draft-${this.lineDraft.flat().join(",")}` })
         }
         for (const [elementId, entry] of this.areaErase) {
             entry.pieces.forEach((points, index) => {
@@ -318,7 +332,7 @@ export class InkCanvas {
             showsGuides: this.showsGuides,
             showsDividers: this.showsDividers,
             paperStyle: this.paperStyle,
-            hiddenElementIds: new Set([...this.hiddenElementIds, ...this.pendingErased, ...this.areaErase.keys(), ...(this.shapeDraft && this.editingShapeId ? [this.editingShapeId] : [])]),
+            hiddenElementIds: new Set([...this.hiddenElementIds, ...this.pendingErased, ...this.areaErase.keys(), ...((this.shapeDraft || this.lineDraft) && this.editingShapeId ? [this.editingShapeId] : [])]),
             extraElements: this.extraElements(),
             elementOffsets,
             elementScale,
@@ -347,7 +361,7 @@ export class InkCanvas {
             context.lineCap = "round"
             context.lineJoin = "round"
             context.strokeStyle = withAlpha(inkOnPaper(this.inkColor, this.paperStyle), style.opacity)
-            context.stroke(strokePath(points, (point) => this.camera.toScreen(point)))
+            context.stroke((this.stroke?.shape ? outlinePath : strokePath)(points, (point) => this.camera.toScreen(point)))
             context.restore()
         }
         if (this.eraserAt) {
@@ -497,7 +511,9 @@ export class InkCanvas {
             this.shapeGrab = grab.kind === "radius" && event.shiftKey ? { kind: "allRadii", index: grab.index, start: radiusHandle(this.editingShape().shape, grab.index, this.shapeInset()), origin: this.gestureStart } : grab
             return
         }
+        this.penEndedEditingId = null
         if (!isFinger && this.editingShapeId) {
+            this.penEndedEditingId = this.editingShapeId
             this.endShapeEditing()
         }
         this.callbacks.onSelectionMenu?.(null)
@@ -740,6 +756,17 @@ export class InkCanvas {
             if (!this.stroke) {
                 return
             }
+            if (!wasMoved && !this.stroke.shape) {
+                const tapped = this.shapeElementAtPoint(point)
+                if (tapped || this.penEndedEditingId) {
+                    this.endStroke()
+                    if (tapped && tapped.id !== this.penEndedEditingId) {
+                        this.startShapeEditing(tapped.id)
+                    }
+                    this.penEndedEditingId = null
+                    break
+                }
+            }
             if (this.stroke.shape) {
                 const shape = this.stroke.shape
                 this.endStroke()
@@ -976,7 +1003,7 @@ export class InkCanvas {
 
     beginStroke(location, point) {
         this.endStroke()
-        this.stroke = { raw: [point], screenLength: 0, lastLocation: location, stillLocation: location, stillTimer: null, straightEnd: null, straightShare: 0, predicted: [] }
+        this.stroke = { raw: [point], screenLength: 0, lastLocation: location, stillLocation: location, stillTimer: null, straightEnd: null, straightBend: null, straightShare: 0, predicted: [] }
         this.restartStill(location)
         this.requestOverlay()
     }
@@ -986,11 +1013,19 @@ export class InkCanvas {
         if (!stroke || stroke.shape) {
             return
         }
+        const travelled = Math.hypot(location[0] - stroke.lastLocation[0], location[1] - stroke.lastLocation[1])
         if (stroke.straightEnd !== null) {
             stroke.straightEnd = point
+            if (travelled >= minimumSampleSpacing) {
+                stroke.screenLength += travelled
+                stroke.lastLocation = location
+                stroke.raw.push(point)
+            }
+            if (leavesLine(stroke.raw[0], stroke.straightBend, point)) {
+                this.releaseStraight(location)
+            }
             return
         }
-        const travelled = Math.hypot(location[0] - stroke.lastLocation[0], location[1] - stroke.lastLocation[1])
         if (travelled < minimumSampleSpacing) {
             return
         }
@@ -1014,14 +1049,19 @@ export class InkCanvas {
         if (!stroke || stroke.straightEnd !== null || stroke.shape || stroke.screenLength < minimumStraightLength) {
             return
         }
-        const shape = recognizeShape(smoothStroke(stroke.raw, this.camera.scale, this.inkSmoothing))
+        const smooth = smoothStroke(stroke.raw, this.camera.scale, this.inkSmoothing)
+        const shape = recognizeShape(smooth)
         if (shape) {
             stroke.shape = shape
             stroke.predicted = []
             this.requestOverlay()
             return
         }
+        if (!isLineLike(smooth)) {
+            return
+        }
         stroke.straightEnd = stroke.raw[stroke.raw.length - 1]
+        stroke.straightBend = stroke.straightEnd
         stroke.straightShare = 0
         stroke.predicted = []
         const start = performance.now()
@@ -1038,6 +1078,16 @@ export class InkCanvas {
             }
         }
         this.snap = requestAnimationFrame(step)
+    }
+
+    releaseStraight(location) {
+        const stroke = this.stroke
+        cancelAnimationFrame(this.snap)
+        this.snap = null
+        stroke.straightEnd = null
+        stroke.straightBend = null
+        stroke.straightShare = 0
+        this.restartStill(location)
     }
 
     snappedEnd(stroke) {
@@ -1284,6 +1334,25 @@ export class InkCanvas {
         return element && !element.deleted && element.shape ? element : null
     }
 
+    editingLine() {
+        if (!this.editingShapeId || !this.page) {
+            return null
+        }
+        const element = this.page.elements.find((candidate) => candidate.id === this.editingShapeId)
+        return element && !element.deleted && isStraightLine(element) ? element : null
+    }
+
+    edgeHandle(edge, bounds) {
+        const [x, y] = this.camera.toScreen(edgeMiddle(bounds, edge))
+        return { left: [x - shapeEdgeOffset, y], right: [x + shapeEdgeOffset, y], top: [x, y - shapeEdgeOffset], bottom: [x, y + shapeEdgeOffset] }[edge]
+    }
+
+    edgeTarget(edge, location) {
+        const [x, y] = location
+        const shifted = { left: [x + shapeEdgeOffset, y], right: [x - shapeEdgeOffset, y], top: [x, y + shapeEdgeOffset], bottom: [x, y - shapeEdgeOffset] }[edge]
+        return this.camera.toPage(...shifted)
+    }
+
     shapeElementAtPoint(point) {
         return this.page ? shapeElementAt(point, shapeTapReach / this.camera.scale, liveElements(this.page)) : null
     }
@@ -1304,38 +1373,50 @@ export class InkCanvas {
     }
 
     endShapeEditing() {
-        if (!this.editingShapeId && !this.shapeDraft) {
+        if (!this.editingShapeId && !this.shapeDraft && !this.lineDraft) {
             return
         }
         this.editingShapeId = null
         this.shapeGrab = null
         this.shapeDraft = null
+        this.lineDraft = null
         this.requestDraw()
     }
 
     dropShapeDraft() {
         this.shapeGrab = null
-        if (this.shapeDraft) {
+        if (this.shapeDraft || this.lineDraft) {
             this.shapeDraft = null
+            this.lineDraft = null
             this.requestDraw()
         }
     }
 
     grabbedShapePart(location) {
-        const shape = this.editingShape()?.shape
-        if (!shape) {
-            return null
-        }
         let best = null
-        const consider = (kind, index, point) => {
-            if (!point) {
-                return
-            }
-            const [x, y] = this.camera.toScreen(point)
+        const considerScreen = (kind, index, [x, y]) => {
             const reach = Math.hypot(x - location[0], y - location[1])
             if (reach <= shapeGrabReach && (!best || reach < best.reach)) {
                 best = { kind, index, reach }
             }
+        }
+        const consider = (kind, index, point) => {
+            if (point) {
+                considerScreen(kind, index, this.camera.toScreen(point))
+            }
+        }
+        const line = this.editingLine()
+        if (line) {
+            line.points.forEach((point, index) => consider("end", index, point))
+            return best ? { kind: best.kind, index: best.index } : null
+        }
+        const shape = this.editingShape()?.shape
+        if (!shape) {
+            return null
+        }
+        const bounds = shapeBounds(shape)
+        if (bounds) {
+            shapeEdges.forEach((edge) => considerScreen("edge", edge, this.edgeHandle(edge, bounds)))
         }
         shape.anchors.forEach((anchor, index) => consider("anchor", index, anchor))
         if (shape.outline === "polygon") {
@@ -1368,6 +1449,14 @@ export class InkCanvas {
 
     dragShape(location) {
         const grab = this.shapeGrab
+        const line = grab?.kind === "end" ? this.editingLine() : null
+        if (line) {
+            const draft = [...line.points]
+            draft[grab.index] = axisSnapped(line.points[1 - grab.index], this.camera.toPage(...location))
+            this.lineDraft = draft.map(roundedPoint)
+            this.requestDraw()
+            return
+        }
         const shape = this.editingShape()?.shape
         if (!grab || !shape) {
             return
@@ -1382,6 +1471,9 @@ export class InkCanvas {
             break
         case "radius":
             this.shapeDraft = withRadius(shape, radiusForHandle(shape, grab.index, point, this.shapeInset()), grab.index)
+            break
+        case "edge":
+            this.shapeDraft = resizedShape(shape, grab.index, this.edgeTarget(grab.index, location))
             break
         case "allRadii": {
             if (!grab.start) {
@@ -1399,6 +1491,15 @@ export class InkCanvas {
 
     finishShapeDrag() {
         this.shapeGrab = null
+        const line = this.editingLine()
+        if (line) {
+            if (!this.lineDraft || JSON.stringify(this.lineDraft) === JSON.stringify(line.points)) {
+                this.dropShapeDraft()
+                return
+            }
+            this.callbacks.onLineEdit?.(line.id, this.lineDraft)
+            return
+        }
         const element = this.editingShape()
         const draft = this.shapeDraft
         if (!element || !draft || sameShape(element.shape, draft)) {
@@ -1409,6 +1510,22 @@ export class InkCanvas {
     }
 
     drawShapeEditing(context) {
+        const line = this.editingLine()
+        if (line) {
+            context.save()
+            context.fillStyle = tokens.palette.accent
+            context.strokeStyle = tokens.palette.panel_solid
+            context.lineWidth = 1.5
+            for (const point of this.lineDraft ?? line.points) {
+                const [x, y] = this.camera.toScreen(point)
+                context.beginPath()
+                context.arc(x, y, shapeAnchorRadius, 0, Math.PI * 2)
+                context.fill()
+                context.stroke()
+            }
+            context.restore()
+            return
+        }
         const element = this.editingShape()
         const shape = this.shapeDraft ?? element?.shape
         if (!element || !shape) {
@@ -1447,6 +1564,19 @@ export class InkCanvas {
         context.lineWidth = 1.5
         context.fillStyle = tokens.palette.panel_solid
         context.strokeStyle = tokens.palette.accent
+        const bounds = shapeBounds(shape)
+        if (bounds) {
+            for (const edge of shapeEdges) {
+                const [x, y] = this.edgeHandle(edge, bounds)
+                const isHorizontal = edge === "left" || edge === "right"
+                const width = isHorizontal ? shapeEdgeHandleThickness : shapeEdgeHandleLength
+                const height = isHorizontal ? shapeEdgeHandleLength : shapeEdgeHandleThickness
+                context.beginPath()
+                context.roundRect(x - width / 2, y - height / 2, width, height, shapeEdgeHandleThickness / 2)
+                context.fill()
+                context.stroke()
+            }
+        }
         for (const { x, y, isDiamond } of handles) {
             context.beginPath()
             if (isDiamond) {

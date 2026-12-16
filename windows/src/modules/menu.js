@@ -260,8 +260,9 @@ export class MenuController {
         return Boolean(this.presentation)
     }
 
-    present(slots, point, title = null) {
+    present(slots, point, title = null, onDismiss = null) {
         this.removeNow()
+        this.onDismiss = onDismiss
         const lines = sortedLines(slots)
         this.armedPosition = null
         this.highlightedPosition = null
@@ -488,7 +489,14 @@ export class MenuController {
         slot.handler()
     }
 
+    finishDismiss() {
+        const callback = this.onDismiss
+        this.onDismiss = null
+        callback?.()
+    }
+
     removeNow() {
+        this.finishDismiss()
         this.layoutTween?.stop()
         clearTimeout(this.armTimer)
         this.backdrop?.remove()
@@ -508,6 +516,7 @@ export class MenuController {
         const { backdrop, panel } = this
         const leaving = [this.titleChip, ...this.lines.flat()].filter(Boolean)
         clearTimeout(this.armTimer)
+        this.finishDismiss()
         this.presentation = null
         this.backdrop = null
         this.panel = null

@@ -671,6 +671,17 @@ final class Library: ObservableObject {
         record(UndoStep(before: [before], after: [element]), on: pageId)
     }
 
+    func updateLine(_ elementId: String, on pageId: String, to points: [Point]) {
+        let shown = points.map(StrokeGeometry.rounded)
+        guard let page = page(pageId), !isReadOnly(pageId), var element = page.element(withId: elementId), !element.deleted, element.type == .stroke, element.shape == nil, element.points?.count == 2, shown.count == 2, element.points != shown else { return }
+        let before = element
+        element.points = shown
+        element.updated = store.timestamp()
+        element.device = device
+        apply(.element(pageId: pageId, element: element), page: pageId)
+        record(UndoStep(before: [before], after: [element]), on: pageId)
+    }
+
     func erase(_ elementIds: [String], on pageId: String) {
         guard let page = page(pageId), !isReadOnly(pageId) else { return }
         let now = store.timestamp()
@@ -718,11 +729,15 @@ final class Library: ObservableObject {
         }
     }
 
+    private var textSnapsToRow: Bool {
+        Preferences.shared.activeTextSnap == .absolute
+    }
+
     func moveText(_ elementId: String, on pageId: String, to box: TextBox) {
         guard let page = page(pageId), !isReadOnly(pageId), var element = page.element(withId: elementId), !element.deleted else { return }
         let before = element
         element.box = box
-        element = TextRhythm.fitted(element, extent: page.extent)
+        element = TextRhythm.fitted(element, extent: page.extent, snapsToRow: textSnapsToRow)
         element.updated = store.timestamp()
         element.device = device
         apply(.element(pageId: pageId, element: element), page: pageId)
@@ -736,7 +751,7 @@ final class Library: ObservableObject {
         grouped {
             for id in elementIds {
                 guard let element = page.element(withId: id), !element.deleted else { continue }
-                var moved = TextRhythm.fitted(Lasso.translated(element, by: offset), extent: page.extent)
+                var moved = TextRhythm.fitted(Lasso.translated(element, by: offset), extent: page.extent, snapsToRow: textSnapsToRow)
                 moved.updated = now
                 moved.device = device
                 apply(.element(pageId: pageId, element: moved), page: pageId)
@@ -756,7 +771,7 @@ final class Library: ObservableObject {
         grouped {
             for id in elementIds {
                 guard let element = page.element(withId: id), !element.deleted else { continue }
-                var scaled = TextRhythm.fitted(Lasso.scaled(element, about: anchor, by: factor), extent: page.extent)
+                var scaled = TextRhythm.fitted(Lasso.scaled(element, about: anchor, by: factor), extent: page.extent, snapsToRow: textSnapsToRow)
                 scaled.updated = now
                 scaled.device = device
                 apply(.element(pageId: pageId, element: scaled), page: pageId)
@@ -822,7 +837,7 @@ final class Library: ObservableObject {
     func editText(_ elementId: String, on pageId: String) {
         guard let page = page(pageId), let element = page.element(withId: elementId), !element.deleted, !isReadOnly(pageId) else { return }
         finishText()
-        var fitted = TextRhythm.fitted(element, extent: page.extent)
+        var fitted = TextRhythm.fitted(element, extent: page.extent, snapsToRow: textSnapsToRow)
         if fitted != element {
             fitted.updated = store.timestamp()
             fitted.device = device

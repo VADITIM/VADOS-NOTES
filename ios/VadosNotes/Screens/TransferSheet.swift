@@ -17,6 +17,7 @@ struct TransferBarState: Equatable {
     var isInvertible = false
     var count: String?
     var isSubmittable = false
+    var paperStyle: PaperStyle = .dark
 }
 
 enum TransferBarAction {
@@ -26,6 +27,7 @@ enum TransferBarAction {
     case invert
     case select
     case clear
+    case toggleStyle
 }
 
 @MainActor
@@ -103,6 +105,7 @@ struct TransferSheet: View {
     @State private var zoom: CGFloat = 1
     @State private var pinchStartZoom: CGFloat?
     @State private var armedRemoval: CellAxis?
+    @State private var focusedCell: CellPosition?
 
     private static let space = "transfer"
     private static let originId = "transfer-origin"
@@ -120,6 +123,7 @@ struct TransferSheet: View {
     private static let chromeGap: CGFloat = 28
     private static let spacing: CGFloat = 10
     private static let cellShape = Squircle(radius: 8)
+    private static let removeButtonSize: CGFloat = 30
 
     private static var cellHeight: CGFloat {
         cellWidth * CGFloat(PaperGeometry.cellHeight / PaperGeometry.cellWidth)
@@ -136,6 +140,10 @@ struct TransferSheet: View {
 
     private var isEditable: Bool {
         !library.isReadOnly(pageId)
+    }
+
+    private var paperStyle: PaperStyle {
+        preferences.paperStyle(for: page)
     }
 
     private var isGrowable: Bool {
@@ -283,6 +291,7 @@ struct TransferSheet: View {
         Haptics.tick()
         withAnimation(Motion.powerTwoOut(Motion.stateMilliseconds)) {
             mode = picked
+            focusedCell = nil
             chosenPdfPage = nil
             chosenImportPage = nil
             isSelecting = false
@@ -301,7 +310,7 @@ struct TransferSheet: View {
         case .export: count = "\(chosen)"
         case .import: count = "\(chosen)/\(document?.pages.count ?? 0)"
         }
-        return TransferBarState(mode: mode, isEditable: isEditable, isSelecting: isSelecting, hasSelection: !selectedCells.isEmpty, isInvertOn: mode != .view && isInvertOn, isInvertible: mode != .view && isInvertible, count: count, isSubmittable: chosen > 0 && !isExporting)
+        return TransferBarState(mode: mode, isEditable: isEditable, isSelecting: isSelecting, hasSelection: !selectedCells.isEmpty, isInvertOn: mode != .view && isInvertOn, isInvertible: mode != .view && isInvertible, count: count, isSubmittable: chosen > 0 && !isExporting, paperStyle: paperStyle)
     }
 
     private func perform(_ action: TransferBarAction) {
@@ -312,7 +321,15 @@ struct TransferSheet: View {
         case .invert: toggleInverted()
         case .select: toggleSelecting()
         case .clear: clearSelected()
+        case .toggleStyle: toggleStyle()
         }
+    }
+
+    private func toggleStyle() {
+        guard isEditable else { return }
+        Haptics.tick()
+        let next: PaperStyle = paperStyle == .dark ? .light : .dark
+        library.updatePage(pageId) { $0.style = next.rawValue }
     }
 
     private func toggleSelecting() {
@@ -321,6 +338,7 @@ struct TransferSheet: View {
         withAnimation(Motion.powerTwoOut(Motion.stateMilliseconds)) {
             isSelecting.toggle()
             selectedCells = []
+            focusedCell = nil
         }
     }
 
@@ -774,9 +792,42 @@ struct TransferSheet: View {
             .background(GeometryReader { proxy in
                 Color.clear.preference(key: TransferFrames.self, value: [.cell(cell): proxy.frame(in: .named(Self.space))])
             })
+            .overlay {
+                if focusedCell == cell {
+                    Self.cellShape
+                        .stroke(Palette.destructive, lineWidth: 2.5)
+                        .transition(.opacity)
+                }
+            }
             .contentShape(Self.cellShape)
             .simultaneousGesture(holdGesture(.cell(cell)))
             .simultaneousGesture(TapGesture().onEnded { tapped(cell) })
+            .overlay(alignment: .topLeading) {
+                if focusedCell == cell {
+                    removeButton(cell)
+                        .offset(x: -Self.removeButtonSize / 3, y: -Self.removeButtonSize / 3)
+                        .transition(.popTogether)
+                }
+            }
+    }
+
+    private func removeButton(_ cell: CellPosition) -> some View {
+        Button {
+            Haptics.landed()
+            library.clearCells([cell], on: pageId)
+            withAnimation(Motion.powerTwoOut(Motion.stateMilliseconds)) {
+                focusedCell = nil
+            }
+        } label: {
+            GlyphView(name: "close", color: Palette.textBright, size: 14)
+                .frame(width: Self.removeButtonSize, height: Self.removeButtonSize)
+                .background(Circle().fill(Palette.destructiveHard))
+                .overlay(Circle().stroke(Palette.ground, lineWidth: 2))
+                .shadow(color: .black.opacity(0.45), radius: 6, y: 3)
+                .contentShape(Circle())
+        }
+        .buttonStyle(PressableStyle())
+        .accessibilityLabel("Clear this page")
     }
 
     private func tapped(_ cell: CellPosition) {
@@ -790,7 +841,11 @@ struct TransferSheet: View {
         case .view:
             if chosenPdfPage != nil {
                 placeChosenPdfPage(on: cell)
-            } else if isSelecting, filledCells.contains(cell) {
+            } else if !isSelecting {
+                withAnimation(Motion.backOut(Motion.stateMilliseconds)) {
+                    focusedCell = focusedCell != cell && isEditable && filledCells.contains(cell) ? cell : nil
+                }
+            } else if filledCells.contains(cell) {
                 Haptics.tick()
                 withAnimation(Motion.backOut(Motion.stateMilliseconds)) {
                     if selectedCells.contains(cell) {
@@ -916,16 +971,16 @@ struct TransferSheet: View {
     }
 
     private var sourceKey: String {
-        "\(document?.asset ?? "")|\(importRevision)|\(preferences.paperStyle.rawValue)|\(preferences.showsGuides)|\(document?.inverted ?? [])"
+        "\(document?.asset ?? "")|\(importRevision)|\(paperStyle.rawValue)|\(preferences.showsGuides)|\(document?.inverted ?? [])"
     }
 
     private func renderKey(cellWidth: CGFloat) -> String {
         let shown = mode == .import ? ordered.map { "\($0.cell.column).\($0.cell.row).\($0.index)" }.joined(separator: ",") : ""
-        return "\(mode.rawValue)|\(shown)|\(document?.asset ?? "")|\(library.revision)|\(importRevision)|\(Int(cellWidth))|\(preferences.paperStyle.rawValue)|\(preferences.showsGuides)|\(document?.inverted ?? [])"
+        return "\(mode.rawValue)|\(shown)|\(document?.asset ?? "")|\(library.revision)|\(importRevision)|\(Int(cellWidth))|\(paperStyle.rawValue)|\(preferences.showsGuides)|\(document?.inverted ?? [])"
     }
 
     private func renderOptions() -> RenderOptions {
-        RenderOptions(showsGuides: preferences.showsGuides, showsDividers: false, paperStyle: preferences.paperStyle, pixelScale: UIScreen.main.scale)
+        RenderOptions(showsGuides: preferences.showsGuides, showsDividers: false, paperStyle: paperStyle, pixelScale: UIScreen.main.scale)
     }
 
     private func renderCells(cellSize: CGSize) {
@@ -999,7 +1054,7 @@ struct TransferSheet: View {
     private func isInverted(_ group: PdfGroup) -> Bool {
         let live = group.elements.filter { !$0.deleted }
         guard !live.isEmpty else { return group.elements.last?.inverted ?? false }
-        let isDark = preferences.paperStyle == .dark
+        let isDark = paperStyle == .dark
         return live.allSatisfy { ImportImages.shared.isInverted($0, isDark: isDark) }
     }
 
@@ -1108,7 +1163,7 @@ struct TransferSheet: View {
     private func pdfImage(_ asset: String, index: Int, size: [Double], isShownInverted: Bool) -> CGImage? {
         let element = Element(id: "\(asset)-\(index)", type: .importPage, layer: .importLayer, order: 0, asset: asset, sourcePage: index, sourceSizeMillimetres: size, inverted: isShownInverted, updated: .distantPast, device: "")
         let pixels = Double(Self.pdfColumnWidth * UIScreen.main.scale)
-        return ImportImages.shared.image(for: element, pixelsPerMillimetre: pixels / PaperGeometry.cellWidth, isDark: preferences.paperStyle == .dark, rendersNewLevel: false)
+        return ImportImages.shared.image(for: element, pixelsPerMillimetre: pixels / PaperGeometry.cellWidth, isDark: paperStyle == .dark, rendersNewLevel: false)
     }
 
     private func choose(_ reference: PdfPageReference) {
@@ -1232,7 +1287,7 @@ struct TransferSheet: View {
         guard let page, !ordered.isEmpty else { return }
         if mode == .export {
             isExporting = true
-            let options = RenderOptions(showsGuides: preferences.showsGuides, showsDividers: preferences.showsDividers, paperStyle: preferences.paperStyle, pixelScale: 4)
+            let options = RenderOptions(showsGuides: preferences.showsGuides, showsDividers: preferences.showsDividers, paperStyle: paperStyle, pixelScale: 4)
             if let url = NoteExport.pdf(of: page, title: library.noteTitle(page), cells: ordered.map(\.cell), options: options) {
                 NoteExport.share(url)
             }

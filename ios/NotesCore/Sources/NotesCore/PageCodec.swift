@@ -93,6 +93,9 @@ public enum PageCodec {
             lines.append("  \"order\": \(try value(order)),")
         }
         lines.append("  \"schema_version\": \(try value(page.schemaVersion)),")
+        if let style = page.style {
+            lines.append("  \"style\": \(try value(style)),")
+        }
         if let title = page.title {
             lines.append("  \"title\": \(try value(title)),")
         }

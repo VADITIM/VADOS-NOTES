@@ -20,6 +20,7 @@ import { isImportInverted, purgeImports } from "./imports.js"
 import { cellContaining, liveElements } from "./model.js"
 import { duration, tween } from "./motion.js"
 import { popTogether } from "./pill.js"
+import { glyph } from "./shapes.js"
 import * as preferences from "./preferences.js"
 import { importRect, placedBox, rowGap, snappedBox, snappedTop, textRect } from "./renderer.js"
 import { codeLanguages, languageCaptions, languageTitles } from "./syntaxHighlighter.js"
@@ -89,7 +90,13 @@ export class PageScreen {
         this.eraserEdges = create("div", "eraser-edges", ...["top-left", "top-right", "bottom-right", "bottom-left"].map((corner) => create("span", `eraser-edge is-${corner}`)))
         this.eraserEdges.style.setProperty("--eraser-edge-reach", `${tokens.tools.eraser.edge_reach}px`)
         this.eraserEdges.style.setProperty("--eraser-edge-opacity", tokens.tools.eraser.edge_opacity)
-        this.element.append(this.flightLayer, this.eraserEdges, this.selectionLayer)
+        this.guidesToggle = create("button", "round-icon-button guides-toggle", glyph("guides", { size: 22 }))
+        pressable(this.guidesToggle)
+        this.guidesToggle.addEventListener("click", () => {
+            preferences.setShowsGuides(!preferences.showsGuides())
+            this.app.refresh()
+        })
+        this.element.append(this.flightLayer, this.eraserEdges, this.guidesToggle, this.selectionLayer)
         this.subNavKey = null
         this.lastSubNavKey = null
         this.panelKey = null
@@ -110,6 +117,10 @@ export class PageScreen {
         this.keyDown = (event) => this.handleKey(event)
         window.addEventListener("keydown", this.keyDown)
         this.startFlight()
+    }
+
+    paperStyle() {
+        return preferences.pageStyle(this.library.page(this.pageId))
     }
 
     destroy() {
@@ -197,6 +208,7 @@ export class PageScreen {
             onStroke: (tool, color, pieces, width) => this.library.addStrokes(this.pageId, tool, color, pieces, width),
             onShape: (tool, color, shape, width) => this.library.addShape(this.pageId, tool, color, shape, width),
             onShapeEdit: (elementId, shape) => this.library.updateShape(elementId, this.pageId, shape),
+            onLineEdit: (elementId, points) => this.library.updateLine(elementId, this.pageId, points),
             onErase: (ids) => this.library.erase(ids, this.pageId),
             onEraseArea: (replacements) => this.library.replaceStrokes(this.pageId, replacements),
             onTextTap: (point, elementId) => {
@@ -212,7 +224,7 @@ export class PageScreen {
                 if (!page) {
                     return
                 }
-                const box = placedBox({ x: point[0], y: point[1], width: tokens.text.box_width }, page.extent, rowGap())
+                const box = placedBox({ x: point[0], y: point[1], width: tokens.text.box_width }, page.extent, rowGap(), preferences.activeTextSnap() !== null)
                 this.library.beginText(this.pageId, [box.x, box.y])
             },
             onTextMove: (elementId, box) => this.library.moveText(elementId, this.pageId, box),
@@ -281,6 +293,9 @@ export class PageScreen {
             this.lastSubNavKey = this.subNavKey
         }
         this.eraserEdges.classList.toggle("is-shown", this.activeTool === "eraser")
+        const showsGuides = preferences.showsGuides()
+        this.guidesToggle.classList.toggle("is-on", showsGuides)
+        this.guidesToggle.setAttribute("aria-label", showsGuides ? "Hide grid lines" : "Show grid lines")
         const inkTool = this.canvasTool().kind === "ink" ? this.activeTool : null
         if (page) {
             this.canvas.configure({
@@ -289,7 +304,7 @@ export class PageScreen {
                 inkColor: inkTool ? preferences.toolColor(inkTool) : "#1A1A1A",
                 inkWidth: inkTool ? preferences.toolWidth(inkTool) : 0.5,
                 eraserRadius: preferences.eraserRadius(),
-                paperStyle: preferences.paperStyle(),
+                paperStyle: this.paperStyle(),
                 showsGuides: preferences.showsGuides(),
                 showsDividers: preferences.showsDividers(),
                 showsBackdrop: preferences.showsAsciiBackground(),
@@ -333,13 +348,13 @@ export class PageScreen {
     }
 
     displayColor(tool) {
-        return inkOnPaper(preferences.toolColor(tool), preferences.paperStyle())
+        return inkOnPaper(preferences.toolColor(tool), this.paperStyle())
     }
 
     navGroups() {
         const session = this.session
         if (session) {
-            const color = inkOnPaper(session.element.color ?? tokens.text.color, preferences.paperStyle())
+            const color = inkOnPaper(session.element.color ?? tokens.text.color, this.paperStyle())
             return [[
                 { id: "text-style", caption: ".md", label: "Text styles", tint: tokens.tool_tints.markdown, isTinted: true, action: () => this.toggleSubNav("text-style") },
                 { id: "text-code", glyph: "code", label: "Code", tint: tokens.tool_tints.code, isTinted: true, action: () => this.toggleSubNav("text-code") },
@@ -573,7 +588,7 @@ export class PageScreen {
             if (!this.variationMain) {
                 return
             }
-            panel.update({ colors: this.variationColors, main: this.variationMain, selected: this.variationSlot ?? this.variationMain, display: (color) => inkOnPaper(color, preferences.paperStyle()) })
+            panel.update({ colors: this.variationColors, main: this.variationMain, selected: this.variationSlot ?? this.variationMain, display: (color) => inkOnPaper(color, this.paperStyle()) })
             return
         }
         panel.update?.({ color: this.wheelColor() })
@@ -581,7 +596,7 @@ export class PageScreen {
 
     wheelColor() {
         const key = this.subNavKey ?? this.lastSubNavKey
-        return this.isColorTarget(key) ? inkOnPaper(this.currentColor(key), preferences.paperStyle()) : "#FFFFFF"
+        return this.isColorTarget(key) ? inkOnPaper(this.currentColor(key), this.paperStyle()) : "#FFFFFF"
     }
 
     startColorPick(panel) {
@@ -609,7 +624,7 @@ export class PageScreen {
     applyWheel(hex) {
         const key = this.subNavKey
         if (this.isColorTarget(key)) {
-            this.applyColor(key, inkOnPaper(hex, preferences.paperStyle()))
+            this.applyColor(key, inkOnPaper(hex, this.paperStyle()))
         }
     }
 
@@ -788,7 +803,7 @@ export class PageScreen {
             colors.forEach((color, index) => {
                 const swatch = row.list.elements.get(String(index))
                 const isSelected = color.toUpperCase() === current
-                const shown = inkOnPaper(color, preferences.paperStyle())
+                const shown = inkOnPaper(color, this.paperStyle())
                 const previous = swatch.dataset.color
                 swatch.update({ color: shown, isSelected })
                 if (previous && previous !== shown) {
@@ -1013,7 +1028,7 @@ export class PageScreen {
             const rect = element.type === "import" ? importRect(element) : null
             return rect && pagePoint.x >= rect.x && pagePoint.x < rect.x + rect.width && pagePoint.y >= rect.y && pagePoint.y < rect.y + rect.height
         }) : null
-        const isHeldImportInverted = heldImport ? isImportInverted(heldImport, preferences.paperStyle() === "dark") : false
+        const isHeldImportInverted = heldImport ? isImportInverted(heldImport, this.paperStyle() === "dark") : false
         const actions = ["paste", "expand_columns", "shrink_columns", "expand_rows", "shrink_rows", "toggle_guides", "toggle_dividers", "invert_import", "delete_page"]
         const slots = slotsFromTokens(tokens.menus.page.filter((slot) => actions.includes(slot.action)), {
             title: (action) => ({
@@ -1209,7 +1224,7 @@ export class PageScreen {
                 return
             }
             const height = textRect(session.element)?.height ?? 0
-            this.library.placeText(placedBox(change(drag.origin, [translation[0] / this.camera.scale, translation[1] / this.camera.scale]), page.extent, height))
+            this.library.placeText(placedBox(change(drag.origin, [translation[0] / this.camera.scale, translation[1] / this.camera.scale]), page.extent, height, preferences.activeTextSnap() === "absolute"))
             this.placeEditor()
         })
         const end = () => {
@@ -1227,8 +1242,8 @@ export class PageScreen {
             return
         }
         const box = session.element.box
-        const color = inkOnPaper(session.element.color ?? tokens.text.color, preferences.paperStyle())
-        editor.field.setLook({ zoom: camera.scale, color, paperStyle: preferences.paperStyle(), writingFont: preferences.writingFont() })
+        const color = inkOnPaper(session.element.color ?? tokens.text.color, this.paperStyle())
+        editor.field.setLook({ zoom: camera.scale, color, paperStyle: this.paperStyle(), writingFont: preferences.writingFont() })
         editor.field.element.style.width = `${box.width * camera.scale}px`
         editor.field.element.style.minHeight = `${rowGap() * camera.scale}px`
         editor.frame.style.left = `${box.x * camera.scale + camera.offsetX - editorInset.side}px`

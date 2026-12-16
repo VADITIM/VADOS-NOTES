@@ -97,6 +97,9 @@ struct Tokens: Decodable {
         let simplifyPoints: Double
         let straightenTolerancePoints: Double
         let straightenAxisSnapDegrees: Double
+        let straightenLineDeviation: Double
+        let straightenLineDetour: Double
+        let straightenReleaseShare: Double
         let markerStraightenLength: Double
         let markerStraightenDeviation: Double
         let markerStraightenDetour: Double
@@ -274,8 +277,8 @@ struct Tokens: Decodable {
     }
 
     struct TitleTokens: Decodable {
-        let backdropOpacity: Double
-        let backdropRadius: Double
+        let shadowOpacity: Double
+        let shadowRadius: Double
         let backdropPaddingHorizontal: Double
         let backdropPaddingVertical: Double
         let lines: Int

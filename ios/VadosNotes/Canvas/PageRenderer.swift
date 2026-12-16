@@ -119,7 +119,7 @@ final class StrokePathCache {
         if let cached, cached.updated == element.updated {
             return (cached.path, cached.bounds)
         }
-        let path = Self.makePath(element.points ?? [])
+        let path = element.shape == nil ? Self.makePath(element.points ?? []) : Self.outlinePath(element.points ?? [])
         let inset = -CGFloat(element.width ?? 1)
         let bounds = path.boundingBoxOfPath.insetBy(dx: inset, dy: inset)
         lock.lock()
@@ -164,6 +164,12 @@ final class StrokePathCache {
             y: (trailing * trailing * start.y - middle * middle * after.y + trailingWeight * end.y) / trailingDivisor
         )
         return (first, second)
+    }
+
+    static func outlinePath(_ points: [Point], transform: (Point) -> CGPoint = { CGPoint(x: $0.x, y: $0.y) }) -> CGPath {
+        let path = CGMutablePath()
+        path.addLines(between: points.map(transform))
+        return path
     }
 
     static func makePath(_ points: [Point], transform: (Point) -> CGPoint = { CGPoint(x: $0.x, y: $0.y) }) -> CGPath {

@@ -132,6 +132,58 @@ function strokeLength(points) {
     return length
 }
 
+const minimumCurveSpan = 1e-4
+
+function curveSpan(first, second) {
+    return Math.max(minimumCurveSpan, Math.sqrt(distance(first, second)))
+}
+
+export function curveControls(before, start, end, after) {
+    const leading = curveSpan(before, start)
+    const middle = curveSpan(start, end)
+    const trailing = curveSpan(end, after)
+    const leadingWeight = 2 * leading * leading + 3 * leading * middle + middle * middle
+    const trailingWeight = 2 * trailing * trailing + 3 * trailing * middle + middle * middle
+    const leadingDivisor = 3 * leading * (leading + middle)
+    const trailingDivisor = 3 * trailing * (trailing + middle)
+    return [
+        [(leading * leading * end[0] - middle * middle * before[0] + leadingWeight * start[0]) / leadingDivisor, (leading * leading * end[1] - middle * middle * before[1] + leadingWeight * start[1]) / leadingDivisor],
+        [(trailing * trailing * start[0] - middle * middle * after[0] + trailingWeight * end[0]) / trailingDivisor, (trailing * trailing * start[1] - middle * middle * after[1] + trailingWeight * end[1]) / trailingDivisor],
+    ]
+}
+
+function cubicPoint(start, first, second, end, share) {
+    const rest = 1 - share
+    const a = rest * rest * rest
+    const b = 3 * rest * rest * share
+    const c = 3 * rest * share * share
+    const d = share * share * share
+    return [a * start[0] + b * first[0] + c * second[0] + d * end[0], a * start[1] + b * first[1] + c * second[1] + d * end[1]]
+}
+
+function curved(points, spacing) {
+    if (points.length < 3) {
+        return points
+    }
+    const last = points.length - 1
+    const result = [points[0]]
+    for (let index = 0; index < last; index += 1) {
+        const start = points[index]
+        const end = points[index + 1]
+        const steps = Math.ceil(distance(start, end) / spacing)
+        if (steps > 1) {
+            const before = index > 0 ? points[index - 1] : [start[0] * 2 - end[0], start[1] * 2 - end[1]]
+            const after = index + 2 <= last ? points[index + 2] : [end[0] * 2 - start[0], end[1] * 2 - start[1]]
+            const [first, second] = curveControls(before, start, end, after)
+            for (let step = 1; step < steps; step += 1) {
+                result.push(cubicPoint(start, first, second, end, step / steps))
+            }
+        }
+        result.push(end)
+    }
+    return result
+}
+
 function evenlySpaced(points, spacing) {
     if (points.length < 2) {
         return points.map((point) => [...point])
@@ -230,7 +282,7 @@ export function smoothStroke(points, scale, smoothing = tokens.ink.smoothing_poi
         return cleaned(points)
     }
     const spacing = tokens.ink.sample_spacing_points / scale
-    const even = evenlySpaced(points, spacing)
+    const even = evenlySpaced(curved(points, spacing), spacing)
     const smooth = gaussianSmoothed(even, smoothing / tokens.ink.sample_spacing_points)
     return cleaned(simplified(smooth, tokens.ink.simplify_points / scale))
 }
@@ -366,6 +418,29 @@ export function fittedLine(points) {
         [centre[0] + direction[0] * startShare, centre[1] + direction[1] * startShare],
         [centre[0] + direction[0] * endShare, centre[1] + direction[1] * endShare],
     ]
+}
+
+export function isLineLike(points) {
+    if (points.length < 2) {
+        return false
+    }
+    const first = points[0]
+    const last = points[points.length - 1]
+    const chord = distance(first, last)
+    if (chord <= 0) {
+        return false
+    }
+    const ink = tokens.ink
+    return strokeLength(points) <= chord * ink.straighten_line_detour && points.every((point) => distanceToSegment(point, first, last) <= chord * ink.straighten_line_deviation)
+}
+
+export function leavesLine(start, bend, point) {
+    const reach = distance(start, bend)
+    if (reach <= 0) {
+        return true
+    }
+    const across = Math.abs((point[0] - start[0]) * (bend[1] - start[1]) - (point[1] - start[1]) * (bend[0] - start[0])) / reach
+    return across > reach * tokens.ink.straighten_release_share
 }
 
 export function straightened(points, start, end, share) {
@@ -599,6 +674,7 @@ export function encodePage(page) {
         `  "notebook": ${canonical(page.notebook)},`,
         ...optional("order"),
         `  "schema_version": ${canonical(page.schema_version)},`,
+        ...optional("style"),
         ...optional("title"),
         `  "updated": ${canonical(page.updated)},`,
     ]

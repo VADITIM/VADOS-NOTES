@@ -487,9 +487,9 @@ struct TopBar: View {
     var body: some View {
         HStack(alignment: .top, spacing: 14) {
             HStack(spacing: 14) {
-                if !isTransferring {
-                    control(ControlFace(glyph: "explorer", color: navigator.isExplorerOpen ? Palette.accent : Palette.textBody, isTinted: navigator.isExplorerOpen, title: "Explorer") { navigator.toggleExplorer() })
-                        .keyboardShortcut("e", modifiers: .command)
+                if folderId != nil {
+                    control(backFace)
+                        .background(GeometryReader { proxy in Color.clear.preference(key: BackButtonFrameKey.self, value: proxy.frame(in: .global)) })
                         .transition(.popTogether)
                 }
                 if isPage && !isTransferring {
@@ -499,6 +499,7 @@ struct TopBar: View {
             }
             .animation(Motion.powerTwoOut(Motion.stateMilliseconds), value: isTransferring)
             .animation(Motion.powerTwoOut(Motion.stateMilliseconds), value: isPage)
+            .animation(Motion.powerTwoOut(Motion.stateMilliseconds), value: folderId != nil)
             .allowsHitTesting(!coveredChrome.contains("leading"))
             .reportsChrome("leading")
             ZStack(alignment: .topLeading) {
@@ -532,9 +533,9 @@ struct TopBar: View {
                         control(redoFace)
                             .transition(.popTogether)
                     }
-                    if folderId != nil {
-                        control(backFace)
-                            .background(GeometryReader { proxy in Color.clear.preference(key: BackButtonFrameKey.self, value: proxy.frame(in: .global)) })
+                    if !isTransferring {
+                        control(ControlFace(glyph: "explorer", color: navigator.isExplorerOpen ? Palette.accent : Palette.textBody, isTinted: navigator.isExplorerOpen, title: "Explorer") { navigator.toggleExplorer() })
+                            .keyboardShortcut("e", modifiers: .command)
                             .transition(.popTogether)
                     }
                 }
@@ -608,7 +609,7 @@ struct TopBar: View {
         let isImport = target == .import
         let title = isImport ? "Import" : "Export"
         let isEnabled = (!isImport || state.isEditable) && (!isCurrent || state.isSubmittable)
-        return ControlFace(glyph: isImport ? "import" : "export", color: isImport ? Palette.importAsset : Palette.edit, label: isCurrent ? state.count : nil, isTinted: isCurrent, isEnabled: isEnabled, title: isCurrent ? "\(title) \(state.count ?? "") pages" : title) {
+        return ControlFace(glyph: "pdf", color: isImport ? Palette.importAsset : Palette.edit, label: isCurrent ? state.count : nil, isTinted: isCurrent, isEnabled: isEnabled, title: isCurrent ? "\(title) \(state.count ?? "") pages" : title) {
             transferBar.perform(isCurrent ? .submit : .pick(target))
         }
     }
@@ -618,6 +619,8 @@ struct TopBar: View {
         let state = transferBar.state
         if state.mode == .view {
             if state.isEditable {
+                control(ControlFace(glyph: state.paperStyle == .dark ? "moon" : "sun", color: state.paperStyle == .dark ? Palette.textBody : Palette.accent, title: state.paperStyle == .dark ? "Dark pages, switch this note to white" : "White pages, switch this note to dark") { transferBar.perform(.toggleStyle) })
+                    .transition(.popTogether)
                 if state.isSelecting {
                     control(ControlFace(glyph: "trash", color: Palette.destructive, isTinted: true, isEnabled: state.hasSelection, title: "Clear selected pages") { transferBar.perform(.clear) })
                         .transition(.popTogether)
@@ -671,13 +674,9 @@ struct TopBar: View {
                 .labelReveal(isShown, delay: stagger * 2)
         }
         .id(headFolderId.map { library.depthText(of: $0) } ?? "")
+        .titleShadow(isShown)
         .padding(.horizontal, CGFloat(backdrop.backdropPaddingHorizontal))
         .padding(.vertical, CGFloat(backdrop.backdropPaddingVertical))
-        .background(
-            RoundedRectangle(cornerRadius: CGFloat(backdrop.backdropRadius), style: .continuous)
-                .fill(Color.black.opacity(isShown ? backdrop.backdropOpacity : 0))
-                .animation(Motion.powerTwoOut(Motion.stateMilliseconds), value: isShown)
-        )
         .opacity(isShown ? 1 : 0)
         .animation(Motion.powerTwoIn(Motion.navigationLeaveElementMilliseconds), value: isShown)
     }
@@ -711,17 +710,31 @@ struct TopBar: View {
                 .onAppear { pageTitleWidth = proxy.size.width }
                 .onChange(of: proxy.size.width) { _, width in pageTitleWidth = width }
         })
+        .titleShadow(isShown)
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.horizontal, CGFloat(backdrop.backdropPaddingHorizontal))
         .padding(.vertical, CGFloat(backdrop.backdropPaddingVertical))
-        .background(alignment: .leading) {
-            RoundedRectangle(cornerRadius: CGFloat(backdrop.backdropRadius), style: .continuous)
-                .fill(Color.black.opacity(isShown ? backdrop.backdropOpacity : 0))
-                .frame(width: pageTitleWidth + CGFloat(backdrop.backdropPaddingHorizontal) * 2)
-                .animation(Motion.powerTwoOut(Motion.stateMilliseconds), value: isShown)
-        }
         .mask(CutoutShape(holes: titleCutouts).fill(style: FillStyle(eoFill: true)))
         .contentShape(CutoutShape(holes: titleCutouts), eoFill: true)
+    }
+}
+
+private struct TitleShadow: ViewModifier {
+    let isShown: Bool
+
+    func body(content: Content) -> some View {
+        let title = Tokens.shared.title
+        let opacity = isShown ? title.shadowOpacity : 0
+        content
+            .shadow(color: .black.opacity(opacity), radius: CGFloat(title.shadowRadius))
+            .shadow(color: .black.opacity(opacity * 0.6), radius: CGFloat(title.shadowRadius) / 3, y: 1)
+            .animation(Motion.powerTwoOut(Motion.stateMilliseconds), value: isShown)
+    }
+}
+
+extension View {
+    func titleShadow(_ isShown: Bool) -> some View {
+        modifier(TitleShadow(isShown: isShown))
     }
 }
 

@@ -1,5 +1,6 @@
 import NotesCore
 import SwiftUI
+import UIKit
 import UniformTypeIdentifiers
 
 struct SettingsModule<Content: View>: View {
@@ -88,6 +89,9 @@ struct SettingsSheet: View {
     @State private var branch = "main"
     @State private var token = ""
     @State private var hasStoredToken = false
+    @State private var storedToken: String?
+    @State private var isTokenShown = false
+    @State private var isTokenCopied = false
     @State private var isAsciiWheelOpen = false
     @State private var isFontListOpen = false
 
@@ -140,7 +144,8 @@ struct SettingsSheet: View {
             owner = library.sync.settings.owner
             repository = library.sync.settings.repository
             branch = library.sync.settings.branch
-            hasStoredToken = Keychain.readToken() != nil
+            storedToken = Keychain.readToken()
+            hasStoredToken = storedToken != nil
         }
     }
 
@@ -260,6 +265,33 @@ struct SettingsSheet: View {
         }
     }
 
+    private func savedToken(_ value: String) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            MicroLabel(text: "Saved token", color: Palette.textLabel)
+            Text(isTokenShown ? value : String(repeating: "•", count: min(value.count, 32)))
+                .font(Typography.mono(13))
+                .foregroundColor(Palette.textBody)
+                .lineLimit(1)
+                .truncationMode(.middle)
+                .textSelection(.enabled)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .modifier(FieldStyle())
+            HStack(spacing: 10) {
+                LinkButton(glyph: "eye", title: isTokenShown ? "Hide" : "Show", tint: Palette.navigation, isOn: isTokenShown) {
+                    isTokenShown.toggle()
+                }
+                LinkButton(glyph: isTokenCopied ? "check" : "copy", title: isTokenCopied ? "Copied" : "Copy", tint: Palette.create, isOn: isTokenCopied) {
+                    UIPasteboard.general.string = value
+                    Haptics.tick()
+                    isTokenCopied = true
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 1.6) {
+                        isTokenCopied = false
+                    }
+                }
+            }
+        }
+    }
+
     private var syncModule: some View {
         SettingsModule(label: "GitHub sync", detail: "\(library.sync.status.label) · \(library.store.journal.entries.count) queued") {
             HStack(spacing: 10) {
@@ -278,6 +310,9 @@ struct SettingsSheet: View {
             }
             SecureField("", text: $token, prompt: Text(hasStoredToken ? "Token stored in Keychain" : "Fine-grained token").foregroundColor(Palette.textFaint))
                 .modifier(FieldStyle())
+            if let storedToken {
+                savedToken(storedToken)
+            }
             if case .failed(let message) = library.sync.status {
                 Text(message)
                     .font(Typography.mono(11))

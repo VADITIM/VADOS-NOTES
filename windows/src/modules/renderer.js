@@ -1,4 +1,4 @@
-import { cellCount, cellHeight, cellWidth, liveElements, paperHeight, paperWidth, scaledElement, translatedElement } from "./model.js"
+import { cellCount, cellHeight, cellWidth, curveControls, liveElements, paperHeight, paperWidth, scaledElement, translatedElement } from "./model.js"
 import { importImage } from "./imports.js"
 import { markdownBlocks } from "./markdown.js"
 import { lineSyntaxTokens, syntaxTokens } from "./syntaxHighlighter.js"
@@ -75,24 +75,10 @@ export function inkColor(element, style) {
     return tool ? withAlpha(base, tool.opacity) : base
 }
 
-const minimumSpan = 1e-4
-
-function span(first, second) {
-    return Math.max(minimumSpan, Math.sqrt(Math.hypot(second[0] - first[0], second[1] - first[1])))
-}
-
-function splineControls(before, start, end, after) {
-    const leading = span(before, start)
-    const middle = span(start, end)
-    const trailing = span(end, after)
-    const leadingWeight = 2 * leading * leading + 3 * leading * middle + middle * middle
-    const trailingWeight = 2 * trailing * trailing + 3 * trailing * middle + middle * middle
-    const leadingDivisor = 3 * leading * (leading + middle)
-    const trailingDivisor = 3 * trailing * (trailing + middle)
-    return [
-        [0, 1].map((axis) => (leading * leading * end[axis] - middle * middle * before[axis] + leadingWeight * start[axis]) / leadingDivisor),
-        [0, 1].map((axis) => (trailing * trailing * start[axis] - middle * middle * after[axis] + trailingWeight * end[axis]) / trailingDivisor),
-    ]
+export function outlinePath(points, transform = (point) => point) {
+    const path = new Path2D()
+    points.map(transform).forEach(([x, y], index) => (index === 0 ? path.moveTo(x, y) : path.lineTo(x, y)))
+    return path
 }
 
 export function strokePath(points, transform = (point) => point) {
@@ -116,7 +102,7 @@ export function strokePath(points, transform = (point) => point) {
         const end = shown[index + 1]
         const before = index > 0 ? shown[index - 1] : [start[0] * 2 - end[0], start[1] * 2 - end[1]]
         const after = index + 2 <= last ? shown[index + 2] : [end[0] * 2 - start[0], end[1] * 2 - start[1]]
-        const [first, second] = splineControls(before, start, end, after)
+        const [first, second] = curveControls(before, start, end, after)
         path.bezierCurveTo(first[0], first[1], second[0], second[1], end[0], end[1])
     }
     return path
@@ -146,7 +132,7 @@ export class StrokePathCache {
         }
         const created = {
             updated: element.updated,
-            path: strokePath(points),
+            path: element.shape ? outlinePath(points) : strokePath(points),
             bounds: { minimumX: minimumX - inset, minimumY: minimumY - inset, maximumX: maximumX + inset, maximumY: maximumY + inset },
         }
         this.entries.set(element.id, created)
@@ -224,9 +210,12 @@ export function snappedBox(box, origin, mode) {
     return { ...box, x: Math.round(box.x / step) * step, y: Math.round(box.y / row) * row }
 }
 
-export function placedBox(box, extent, height) {
+export function placedBox(box, extent, height, snapsToRow) {
     const width = Math.min(box.width, paperWidth(extent))
     const clamped = { ...box, width, x: Math.min(paperWidth(extent) - width, Math.max(0, box.x)), y: Math.min(paperHeight(extent) - height, Math.max(0, box.y)) }
+    if (!snapsToRow) {
+        return clamped
+    }
     let top = snappedTop(clamped.y)
     if (top < 0) {
         top += rowGap()
@@ -237,12 +226,12 @@ export function placedBox(box, extent, height) {
     return { ...clamped, y: top }
 }
 
-export function fittedText(element, extent) {
+export function fittedText(element, extent, snapsToRow) {
     if (element.type !== "text" || !element.box) {
         return element
     }
     const height = textRect(element)?.height ?? rowGap()
-    return { ...element, font_size: rhythmFontSize(), box: placedBox(element.box, extent, height) }
+    return { ...element, font_size: rhythmFontSize(), box: placedBox(element.box, extent, height, snapsToRow) }
 }
 
 const indentCharacters = 3

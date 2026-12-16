@@ -31,6 +31,10 @@ export function paperStyle() {
     return tokens.page.styles[style] ? style : tokens.page.default_style
 }
 
+export function pageStyle(page) {
+    return page?.style && tokens.page.styles[page.style] ? page.style : paperStyle()
+}
+
 export function setPaperStyle(style) {
     if (tokens.page.styles[style]) {
         write("paperStyle", style)

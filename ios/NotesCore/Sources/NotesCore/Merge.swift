@@ -40,7 +40,8 @@ public enum Merge {
             color: newer.color,
             icon: newer.icon,
             order: newer.order,
-            group: newer.group
+            group: newer.group,
+            style: newer.style
         )
     }
 

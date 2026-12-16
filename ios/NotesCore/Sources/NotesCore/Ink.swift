@@ -17,6 +17,7 @@ public struct InkSettings: Equatable, Sendable {
 public enum Ink {
     private static let boundaryIterations = 30
     private static let smoothingReach = 2.5
+    private static let minimumCurveSpan = 1e-4
 
     static func point(from start: Point, to end: Point, share: Double) -> Point {
         Point(x: start.x + (end.x - start.x) * share, y: start.y + (end.y - start.y) * share)
@@ -25,6 +26,59 @@ public enum Ink {
     static func length(of points: [Point]) -> Double {
         guard points.count > 1 else { return 0 }
         return (1..<points.count).reduce(0) { $0 + StrokeGeometry.distance(points[$1 - 1], points[$1]) }
+    }
+
+    private static func curveSpan(_ first: Point, _ second: Point) -> Double {
+        max(minimumCurveSpan, StrokeGeometry.distance(first, second).squareRoot())
+    }
+
+    public static func curveControls(_ before: Point, _ start: Point, _ end: Point, _ after: Point) -> (Point, Point) {
+        let leading = curveSpan(before, start)
+        let middle = curveSpan(start, end)
+        let trailing = curveSpan(end, after)
+        let leadingWeight = 2 * leading * leading + 3 * leading * middle + middle * middle
+        let trailingWeight = 2 * trailing * trailing + 3 * trailing * middle + middle * middle
+        let leadingDivisor = 3 * leading * (leading + middle)
+        let trailingDivisor = 3 * trailing * (trailing + middle)
+        let first = Point(
+            x: (leading * leading * end.x - middle * middle * before.x + leadingWeight * start.x) / leadingDivisor,
+            y: (leading * leading * end.y - middle * middle * before.y + leadingWeight * start.y) / leadingDivisor
+        )
+        let second = Point(
+            x: (trailing * trailing * start.x - middle * middle * after.x + trailingWeight * end.x) / trailingDivisor,
+            y: (trailing * trailing * start.y - middle * middle * after.y + trailingWeight * end.y) / trailingDivisor
+        )
+        return (first, second)
+    }
+
+    private static func cubicPoint(_ start: Point, _ first: Point, _ second: Point, _ end: Point, share: Double) -> Point {
+        let rest = 1 - share
+        let a = rest * rest * rest
+        let b = 3 * rest * rest * share
+        let c = 3 * rest * share * share
+        let d = share * share * share
+        return Point(x: a * start.x + b * first.x + c * second.x + d * end.x, y: a * start.y + b * first.y + c * second.y + d * end.y)
+    }
+
+    static func curved(_ points: [Point], spacing: Double) -> [Point] {
+        guard points.count >= 3 else { return points }
+        let last = points.count - 1
+        var result = [points[0]]
+        for index in 0..<last {
+            let start = points[index]
+            let end = points[index + 1]
+            let steps = Int((StrokeGeometry.distance(start, end) / spacing).rounded(.up))
+            if steps > 1 {
+                let before = index > 0 ? points[index - 1] : Point(x: start.x * 2 - end.x, y: start.y * 2 - end.y)
+                let after = index + 2 <= last ? points[index + 2] : Point(x: end.x * 2 - start.x, y: end.y * 2 - start.y)
+                let (first, second) = curveControls(before, start, end, after)
+                for step in 1..<steps {
+                    result.append(cubicPoint(start, first, second, end, share: Double(step) / Double(steps)))
+                }
+            }
+            result.append(end)
+        }
+        return result
     }
 
     static func evenlySpaced(_ points: [Point], spacing: Double) -> [Point] {
@@ -113,7 +167,7 @@ public enum Ink {
 
     public static func smoothStroke(_ points: [Point], scale: Double, settings: InkSettings) -> [Point] {
         guard points.count >= 3 else { return cleaned(points) }
-        let even = evenlySpaced(points, spacing: settings.sampleSpacing / scale)
+        let even = evenlySpaced(curved(points, spacing: settings.sampleSpacing / scale), spacing: settings.sampleSpacing / scale)
         let smooth = gaussianSmoothed(even, sigmaSamples: settings.smoothing / settings.sampleSpacing)
         return cleaned(simplified(smooth, tolerance: settings.simplify / scale))
     }
@@ -163,6 +217,20 @@ public enum Ink {
             Point(x: centre.x + direction.x * startShare, y: centre.y + direction.y * startShare),
             Point(x: centre.x + direction.x * endShare, y: centre.y + direction.y * endShare)
         )
+    }
+
+    public static func isLineLike(_ points: [Point], deviationShare: Double, detourShare: Double) -> Bool {
+        guard let first = points.first, let last = points.last, points.count > 1 else { return false }
+        let chord = StrokeGeometry.distance(first, last)
+        guard chord > 0 else { return false }
+        return length(of: points) <= chord * detourShare && points.allSatisfy { StrokeGeometry.distance(from: $0, toSegmentFrom: first, to: last) <= chord * deviationShare }
+    }
+
+    public static func leavesLine(start: Point, bend: Point, point: Point, share: Double) -> Bool {
+        let reach = StrokeGeometry.distance(start, bend)
+        guard reach > 0 else { return true }
+        let across = abs((point.x - start.x) * (bend.y - start.y) - (point.y - start.y) * (bend.x - start.x)) / reach
+        return across > reach * share
     }
 
     public static func straightened(_ points: [Point], start: Point, end: Point, share: Double) -> [Point] {

@@ -17,6 +17,7 @@ struct CanvasCallbacks {
     var onStroke: (Tool, String, [[Point]], Double) -> Void
     var onShape: (Tool, String, ShapeGeometry, Double) -> Void
     var onShapeEdit: (String, ShapeGeometry) -> Void
+    var onLineEdit: (String, [Point]) -> Void
     var onErase: ([String]) -> Void
     var onEraseArea: ([StrokeReplacement]) -> Void
     var onTextTap: (Point, String?) -> Void
@@ -86,6 +87,7 @@ struct CanvasView: UIViewRepresentable {
         view.onStroke = callbacks.onStroke
         view.onShape = callbacks.onShape
         view.onShapeEdit = callbacks.onShapeEdit
+        view.onLineEdit = callbacks.onLineEdit
         view.onErase = callbacks.onErase
         view.onEraseArea = callbacks.onEraseArea
         view.onTextTap = callbacks.onTextTap

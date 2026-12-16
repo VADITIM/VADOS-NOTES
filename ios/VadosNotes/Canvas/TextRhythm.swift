@@ -88,9 +88,10 @@ enum TextRhythm {
         }
     }
 
-    static func placed(_ box: TextBox, extent: Extent, height: Double) -> TextBox {
+    static func placed(_ box: TextBox, extent: Extent, height: Double, snapsToRow: Bool) -> TextBox {
         let gap = Double(rowGap)
         let clamped = Ink.clampBox(box, extent: extent, height: height)
+        guard snapsToRow else { return clamped }
         var top = snappedTop(clamped.y)
         if top < 0 {
             top += gap
@@ -101,12 +102,12 @@ enum TextRhythm {
         return TextBox(x: clamped.x, y: top, width: clamped.width)
     }
 
-    static func fitted(_ element: Element, extent: Extent) -> Element {
+    static func fitted(_ element: Element, extent: Extent, snapsToRow: Bool) -> Element {
         guard element.type == .text, let box = element.box else { return element }
         var fitted = element
         fitted.fontSize = Double(fontSize)
         let height = Double(PageRenderer.textRect(for: element)?.height ?? rowGap)
-        fitted.box = placed(box, extent: extent, height: height)
+        fitted.box = placed(box, extent: extent, height: height, snapsToRow: snapsToRow)
         return fitted
     }
 }

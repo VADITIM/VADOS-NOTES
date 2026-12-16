@@ -119,7 +119,7 @@ export class Explorer {
         })
         panel.append(header, crumbs, banner, list)
         this.element = create("div", "explorer", scrim, panel)
-        this.parts = { scrim, panel, depthChip, crumbs, banner, list, newNote }
+        this.parts = { scrim, panel, depthChip, crumbs, banner, list, newNote, tinted: [newFolder, newNote, close] }
         this.app.overlayHost.prepend(this.element)
         this.paintPanel()
         this.render(true)
@@ -183,6 +183,17 @@ export class Explorer {
             }
         })
         return button
+    }
+
+    paintHeaderTint(folderId) {
+        const color = folderId ? folderLook(this.app.library.notebook(folderId)).color : tokens.palette.text_body
+        for (const button of this.parts.tinted) {
+            button.style.setProperty("--pill-tint", color)
+            const icon = button.querySelector("svg.glyph")
+            if (icon) {
+                icon.style.color = color
+            }
+        }
     }
 
     paintPanel() {
@@ -268,6 +279,7 @@ export class Explorer {
         })
         newNote.disabled = !folderId
         newNote.classList.toggle("is-disabled", !folderId)
+        this.paintHeaderTint(folderId)
         this.paintBanner(banner)
         const scroll = list.scrollTop
         const rows = this.entries()

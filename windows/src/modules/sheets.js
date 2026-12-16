@@ -7,7 +7,7 @@ import { popTogether } from "./pill.js"
 import * as preferences from "./preferences.js"
 import { glyph, squircle, squircleRadius } from "./shapes.js"
 import { fontFamily } from "./renderer.js"
-import { installedFontFamilies } from "./storage.js"
+import { installedFontFamilies, readToken } from "./storage.js"
 import { syncSettings } from "./sync.js"
 import { tokens } from "./tokens.js"
 import { transferSheet } from "./transfer.js"
@@ -543,7 +543,29 @@ function settingsSheet(app) {
         input.addEventListener("keydown", (event) => event.stopPropagation())
     }
     refreshSave()
-    const syncModule = settingsModule("GitHub sync", "", create("div", "sync-fields", owner, create("span", "sync-divider", "/"), repository, create("span", "sync-divider", "|"), branch), token, failure, blocked, save)
+    const savedToken = create("div", "sync-saved-token")
+    savedToken.hidden = true
+    readToken().then((value) => {
+        if (!value) {
+            return
+        }
+        let isShown = false
+        const masked = "•".repeat(Math.min(value.length, 32))
+        const shown = create("div", "sync-saved-token-value", masked)
+        const reveal = linkButton({ glyphName: "eye", title: "Show", tint: tokens.semantic.navigation, action: () => {
+            isShown = !isShown
+            shown.textContent = isShown ? value : masked
+            reveal.update({ title: isShown ? "Hide" : "Show", isOn: isShown })
+        } })
+        const copy = linkButton({ glyphName: "copy", title: "Copy", tint: tokens.semantic.create, action: async () => {
+            await window.navigator.clipboard.writeText(value)
+            copy.update({ title: "Copied", isOn: true })
+            setTimeout(() => copy.update({ title: "Copy", isOn: false }), 1600)
+        } })
+        savedToken.replaceChildren(microLabel("Saved token", tokens.palette.text_label), shown, create("div", "sync-saved-token-actions", reveal, copy))
+        savedToken.hidden = false
+    })
+    const syncModule = settingsModule("GitHub sync", "", create("div", "sync-fields", owner, create("span", "sync-divider", "/"), repository, create("span", "sync-divider", "|"), branch), token, savedToken, failure, blocked, save)
     const renderSync = () => {
         syncModule.header.detail.textContent = `${app.sync.statusLabel()} · ${app.sync.queuedCount} queued`.toUpperCase()
         failure.textContent = app.sync.status.kind === "failed" ? app.sync.status.message : ""

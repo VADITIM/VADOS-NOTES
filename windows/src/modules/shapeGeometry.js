@@ -11,6 +11,8 @@ const minimumPerimeterShare = 1.8
 const ellipseMeanDeviation = 0.09
 const ellipseLargestDeviation = 0.28
 const circleRatio = 0.12
+const squareRatio = 0.1
+const closingSearchShare = 0.5
 const simplifyShare = 0.055
 const straightCornerDegrees = 150
 const shortEdgeShare = 0.06
@@ -222,6 +224,45 @@ export function movingHandle(shape, index, point) {
     return { ...shape, handles }
 }
 
+export const shapeEdges = ["left", "right", "top", "bottom"]
+const minimumSide = 2
+
+export function shapeBounds(shape) {
+    const points = outlinePoints(shape)
+    if (!points.length) {
+        return null
+    }
+    const xs = points.map((point) => point[0])
+    const ys = points.map((point) => point[1])
+    return { minX: Math.min(...xs), minY: Math.min(...ys), maxX: Math.max(...xs), maxY: Math.max(...ys) }
+}
+
+export function edgeMiddle(bounds, edge) {
+    const middleX = (bounds.minX + bounds.maxX) / 2
+    const middleY = (bounds.minY + bounds.maxY) / 2
+    return { left: [bounds.minX, middleY], right: [bounds.maxX, middleY], top: [middleX, bounds.minY], bottom: [middleX, bounds.maxY] }[edge]
+}
+
+function mappedShape(shape, transform) {
+    return { ...shape, anchors: shape.anchors.map((point) => roundedPoint(transform(point))), ...(shape.handles ? { handles: shape.handles.map((point) => roundedPoint(transform(point))) } : {}) }
+}
+
+export function resizedShape(shape, edge, point) {
+    const bounds = shapeBounds(shape)
+    if (!bounds) {
+        return shape
+    }
+    const isHorizontal = edge === "left" || edge === "right"
+    const span = isHorizontal ? bounds.maxX - bounds.minX : bounds.maxY - bounds.minY
+    if (span <= 1e-9) {
+        return shape
+    }
+    const fixed = { left: bounds.maxX, right: bounds.minX, top: bounds.maxY, bottom: bounds.minY }[edge]
+    const reach = edge === "left" ? fixed - point[0] : edge === "right" ? point[0] - fixed : edge === "top" ? fixed - point[1] : point[1] - fixed
+    const factor = Math.max(minimumSide, reach) / span
+    return mappedShape(shape, isHorizontal ? ([x, y]) => [fixed + (x - fixed) * factor, y] : ([x, y]) => [x, fixed + (y - fixed) * factor])
+}
+
 export function sameShape(first, second) {
     return JSON.stringify(first ?? null) === JSON.stringify(second ?? null)
 }
@@ -290,10 +331,21 @@ function rectangle(corners) {
     const us = corners.map((point) => point[0] * along[0] + point[1] * along[1])
     const vs = corners.map((point) => point[0] * across[0] + point[1] * across[1])
     const point = (u, v) => [along[0] * u + across[0] * v, along[1] * u + across[1] * v]
-    const lowU = Math.min(...us)
-    const highU = Math.max(...us)
-    const lowV = Math.min(...vs)
-    const highV = Math.max(...vs)
+    let lowU = Math.min(...us)
+    let highU = Math.max(...us)
+    let lowV = Math.min(...vs)
+    let highV = Math.max(...vs)
+    const width = highU - lowU
+    const height = highV - lowV
+    if (Math.abs(width - height) / Math.max(width, height) <= squareRatio) {
+        const side = (width + height) / 2
+        const middleU = (lowU + highU) / 2
+        const middleV = (lowV + highV) / 2
+        lowU = middleU - side / 2
+        highU = middleU + side / 2
+        lowV = middleV - side / 2
+        highV = middleV + side / 2
+    }
     const box = [point(lowU, lowV), point(highU, lowV), point(highU, highV), point(lowU, highV)]
     let start = 0
     box.forEach((candidate, index) => {
@@ -383,7 +435,27 @@ function polygon(closed, diagonal, perimeter) {
     return polygonShape(name, corners)
 }
 
-export function recognizeShape(points) {
+function closedAtStart(points) {
+    let travelled = 0
+    let total = 0
+    for (let index = 1; index < points.length; index += 1) {
+        total += distance(points[index - 1], points[index])
+    }
+    let nearest = points.length - 1
+    for (let index = 1; index < points.length; index += 1) {
+        travelled += distance(points[index - 1], points[index])
+        if (travelled >= total * closingSearchShare && distance(points[index], points[0]) < distance(points[nearest], points[0])) {
+            nearest = index
+        }
+    }
+    return points.slice(0, nearest + 1)
+}
+
+export function recognizeShape(stroke) {
+    if (stroke.length < 8) {
+        return null
+    }
+    const points = closedAtStart(stroke)
     if (points.length < 8) {
         return null
     }
@@ -410,9 +482,13 @@ export function recognizeShape(points) {
     return ellipse(closed, minimumX, maximumX, minimumY, maximumY) ?? polygon(closed, diagonal, perimeter)
 }
 
+export function isStraightLine(element) {
+    return element.type === "stroke" && !element.shape && element.points?.length === 2
+}
+
 export function shapeElementAt(point, reach, elements) {
     const found = [...elements].reverse().find((element) => {
-        if (!element.shape || !element.points || element.points.length < 2) {
+        if (!(element.shape || isStraightLine(element)) || !element.points || element.points.length < 2) {
             return false
         }
         if (polygonContains(element.points, point)) {

@@ -78,7 +78,8 @@ private struct StackGroupFrame: View, Animatable {
     let card: (String) -> AnyView
 
     private static let gap: CGFloat = 18
-    private static let columns = 3
+    private static let minimumColumns = 3
+    private static let minimumCell: CGFloat = 160
     private static let shutHeight: CGFloat = 150
     private static let headingHeight: CGFloat = 52
     private static let tiltDegrees: Double = 7
@@ -97,8 +98,12 @@ private struct StackGroupFrame: View, Animatable {
 
     private var count: Int { group.members.count }
 
+    private var columns: Int {
+        max(Self.minimumColumns, Int(((width + Self.gap) / (Self.minimumCell + Self.gap)).rounded()))
+    }
+
     private var cell: CGFloat {
-        max(1, (width - Self.gap * CGFloat(Self.columns - 1)) / CGFloat(Self.columns))
+        max(1, (width - Self.gap * CGFloat(columns - 1)) / CGFloat(columns))
     }
 
     private func progress(_ index: Int) -> CGFloat {
@@ -119,8 +124,8 @@ private struct StackGroupFrame: View, Animatable {
         let placements = group.members.indices.map { index -> (x: CGFloat, y: CGFloat, scale: CGFloat, rotation: Double, alpha: Double) in
             let shown = progress(index)
             let layer = depth(index)
-            let openX = CGFloat(index % Self.columns) * (cell + Self.gap)
-            let openY = Self.headingHeight + CGFloat(index / Self.columns) * (height + Self.gap)
+            let openX = CGFloat(index % columns) * (cell + Self.gap)
+            let openY = Self.headingHeight + CGFloat(index / columns) * (height + Self.gap)
             let shutX = Self.shift * CGFloat(layer)
             let startScale = shutScale * (1 - Self.shrink * CGFloat(layer))
             let shade = index >= Self.visibleLayers ? 0 : 1 - Self.darken * Double(layer)
@@ -183,7 +188,10 @@ private struct StackGroupFrame: View, Animatable {
                 .font(Typography.heading(19))
                 .foregroundColor(Palette.textBright)
                 .lineLimit(1)
-            MicroLabel(text: caption)
+            HStack(spacing: 6) {
+                GlyphView(name: "stack", color: Palette.accent, size: 14)
+                MicroLabel(text: "Group · \(caption)", color: Palette.accent)
+            }
         }
         .fixedSize()
     }

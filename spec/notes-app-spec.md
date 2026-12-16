@@ -137,7 +137,7 @@ assets/<sha256>
 
 A group gathers folders (`kind: "folders"`) or notes (`kind: "notes"`) inside one folder (`parent`, absent at the top level) into a stack. Membership is stored on the member, not on the group: a notebook or page header carries the optional `group` ID it belongs to. A member counts only while its group is live, of its kind, and in the same folder as the member; anything else reads as ungrouped. Group IDs use the prefix `g_`.
 
-Notebooks are shown as folders. `parent` nests a folder inside another; a missing or deleted parent puts it at the top level. A page header may carry an optional `title`, `color` and `icon`; they sit in the header lines in sorted-key order and are left out when absent. Pages are ordered by their ID, which is a ULID and therefore sorts by creation time. Files are written with sorted keys and one element per line, so the same state always produces the same bytes.
+Notebooks are shown as folders. `parent` nests a folder inside another; a missing or deleted parent puts it at the top level. A page header may carry an optional `title`, `color`, `icon` and `style` (`dark` or `light`, the note's own paper; absent means the app's setting); they sit in the header lines in sorted-key order and are left out when absent. Pages are ordered by their ID, which is a ULID and therefore sorts by creation time. Files are written with sorted keys and one element per line, so the same state always produces the same bytes.
 
 ### 4.3 Rules
 
@@ -187,7 +187,7 @@ A Git Data API commit is atomic: either all pages in a flush land or none do.
 - **Elements:** union by ID. Two devices adding elements never conflict.
 - **Deletions:** tombstones. A tombstone wins over a copy of the same element without the deletion.
 - **Edits to existing elements** (moving or changing a text block): latest `updated` wins, per element.
-- **Page metadata** (title, colour, icon, order, group): latest `updated` wins.
+- **Page metadata** (title, colour, icon, order, group, style): latest `updated` wins.
 - **Groups:** a group file is latest `updated` wins, and a deleted group wins over a live copy. Because membership lives on each member, two devices adding different notes to one group never conflict.
 - **Extent:** latest `extent_updated` wins; a stamped extent wins over an unstamped one; two unstamped extents (or an exact tie) merge to their union. `updated` cannot decide it, because every element edit moves the page's `updated`, so a device that drew on a stale copy would bring a removed column back.
 
@@ -517,3 +517,15 @@ Each phase has a clear acceptance check. Do not start a phase until the previous
 - The explorer slides in from the left. New folder and New note are small circles next to its close button. Dragging a note or folder, in the explorer or in a folder, picks it up exactly where it sits under the finger. Move on a tile opens the explorer already scrolled to that item, ready to choose where it goes.
 - Every note remembers its zoom and position and opens there again. Relaunching the app returns to the note (at that position) or the folder that was open when it was left.
 - Holding the pen still at the end of a closed stroke turns it into a clean shape: rectangle, triangle, trapezoid, circle or ellipse, or another polygon up to eight corners (an open stroke still straightens into a line). Tapping a shape with a finger shows its anchor points; dragging one reshapes it. A circle has eight anchors with curve handles, so it can be bent freely. Each corner of a polygon has a small diamond just inside it: drag it along the diagonal to round that corner, or drag with two fingers to round all corners at once.
+- Back sits on the far left of the top bar and Explorer on the far right, where Back used to be. Inside the explorer, New folder, New note and Close take the colour of the folder you are in. In portrait the closed explorer is fully hidden.
+- Icons are rounded: every straight-edged icon has softened corners and ends.
+- Holding the pen still straightens a line after a third of a second instead of a full second. It only straightens a stroke that already runs roughly straight, so pausing at a corner of a square or in the middle of a word no longer turns it into a line, and if the pen turns away after a line has snapped, the stroke goes back to freehand.
+- Shapes come out clean: a shape that overshoots its start when closing is still recognised, an almost square rectangle becomes a square, and rectangles and polygons are drawn with straight sides and sharp corners instead of curved ones.
+- Writing is smoother: fast strokes follow a curve between the pen's samples instead of joining them with straight pieces, so quick handwriting no longer has corners.
+- Tapping a straight line or a shape with the pen or a finger selects it. A line shows its two ends, which can be dragged to change its length and angle. A shape also shows a handle beyond each side: dragging the left or right one changes its width, the top or bottom one its height.
+- With Snap off, a text block moves and lands exactly where it is dropped. Absolute snaps it to the grid and the writing lines; Relative keeps its own offset and moves in steps.
+- A grid button at the bottom left of a note turns the guide lines on and off.
+- In View all, tapping a page outlines it and shows an X at its top left that clears that page. A sun or moon button at the top right switches that note between white and dark paper on its own; the setting in Settings stays the default for every other note. Import and Export use a PDF icon.
+- The note name at the top of a note has no box behind it; each letter carries its own shadow.
+- An opened group shows its notes or folders at the size of the tiles around it. A group sits in a dashed tray labelled Group, so it reads differently from a folder. Pressing a tile outlines it, and the tile whose menu is open stays outlined until the menu closes.
+- Settings shows the saved GitHub token under the token field, hidden until Show, with a Copy button.

@@ -17,6 +17,7 @@ private final class StrokeSession {
     var stillLocation: CGPoint
     var stillTimer: Timer?
     var straightEnd: Point?
+    var straightBend: Point?
     var straightShare: Double = 0
     var predicted: [Point] = []
     var shape: ShapeGeometry?
@@ -33,6 +34,8 @@ private enum ShapeGrab: Equatable {
     case handle(Int)
     case radius(Int)
     case allRadii(Int)
+    case edge(ShapeEdge)
+    case end(Int)
 }
 
 private struct AreaEntry {
@@ -127,11 +130,16 @@ final class InkCanvasView: UIView, UIGestureRecognizerDelegate, UIPencilInteract
             clearPendingFeedback()
             refreshSelection()
             layoutPaper()
-            if oldValue?.id != page?.id || editingShape() == nil {
+            if oldValue?.id != page?.id || (editingShape() == nil && editingLine() == nil) {
                 endShapeEditing()
             } else {
                 if let shapeDraft, shapeGrab == nil, editingShape()?.shape == shapeDraft {
                     self.shapeDraft = nil
+                    liveLayer.path = nil
+                    liveMarkerLayer.path = nil
+                }
+                if let lineDraft, shapeGrab == nil, editingLine()?.points == lineDraft {
+                    self.lineDraft = nil
                     liveLayer.path = nil
                     liveMarkerLayer.path = nil
                 }
@@ -204,6 +212,7 @@ final class InkCanvasView: UIView, UIGestureRecognizerDelegate, UIPencilInteract
     var onStroke: ((Tool, String, [[Point]], Double) -> Void)?
     var onShape: ((Tool, String, ShapeGeometry, Double) -> Void)?
     var onShapeEdit: ((String, ShapeGeometry) -> Void)?
+    var onLineEdit: ((String, [Point]) -> Void)?
     var onErase: (([String]) -> Void)?
     var onEraseArea: (([StrokeReplacement]) -> Void)?
     var onTextTap: ((Point, String?) -> Void)?
@@ -286,7 +295,9 @@ final class InkCanvasView: UIView, UIGestureRecognizerDelegate, UIPencilInteract
     private var touchCamera: CanvasCamera?
     private var editingShapeId: String?
     private var shapeDraft: ShapeGeometry?
+    private var lineDraft: [Point]?
     private var shapeGrab: ShapeGrab?
+    private var penEndedEditingId: String?
     private let shapeGuideLayer = CAShapeLayer()
     private let shapeAnchorLayer = CAShapeLayer()
     private let shapeRadiusLayer = CAShapeLayer()
@@ -308,6 +319,9 @@ final class InkCanvasView: UIView, UIGestureRecognizerDelegate, UIPencilInteract
     private static let shapeHandleRadius: CGFloat = 4.5
     private static let shapeGrabReach: CGFloat = 24
     private static let shapeTapReach: CGFloat = 14
+    private static let shapeEdgeOffset: CGFloat = 22
+    private static let shapeEdgeHandleLength: CGFloat = 18
+    private static let shapeEdgeHandleThickness: CGFloat = 7
     private static let shapeRadiusInset: CGFloat = 20
 
     private func currentIndex() -> RenderIndex {
@@ -339,7 +353,7 @@ final class InkCanvasView: UIView, UIGestureRecognizerDelegate, UIPencilInteract
 
     private func tileHiddenIds() -> Set<String> {
         var hidden = hiddenElementIds.union(pendingErased).union(movingIds())
-        if shapeDraft != nil, let editingShapeId {
+        if shapeDraft != nil || lineDraft != nil, let editingShapeId {
             hidden.insert(editingShapeId)
         }
         return hidden
@@ -746,7 +760,9 @@ final class InkCanvasView: UIView, UIGestureRecognizerDelegate, UIPencilInteract
             shapeGrab = grab
             return
         }
-        if !isFingerTouch, editingShapeId != nil {
+        penEndedEditingId = nil
+        if !isFingerTouch, let editingShapeId {
+            penEndedEditingId = editingShapeId
             endShapeEditing()
         }
         onSelectionMenu?(nil)
@@ -929,9 +945,22 @@ final class InkCanvasView: UIView, UIGestureRecognizerDelegate, UIPencilInteract
         switch tool {
         case .ink(let inkTool):
             guard let stroke else { return }
+            if !wasMoved, stroke.shape == nil {
+                let tapped = shapeElement(at: point)
+                if tapped != nil || penEndedEditingId != nil {
+                    endStroke()
+                    liveLayer.path = nil
+                    liveMarkerLayer.path = nil
+                    if let tapped, tapped.id != penEndedEditingId {
+                        startShapeEditing(tapped.id)
+                    }
+                    penEndedEditingId = nil
+                    return
+                }
+            }
             if let shape = stroke.shape {
                 endStroke()
-                showLive(shape.outlinePoints())
+                showLive(shape.outlinePoints(), isOutline: true)
                 onShape?(inkTool, inkColor, shape, inkWidth)
                 return
             }
@@ -1210,11 +1239,19 @@ final class InkCanvasView: UIView, UIGestureRecognizerDelegate, UIPencilInteract
 
     private func extendStroke(at location: CGPoint, point: Point) {
         guard let stroke, stroke.shape == nil else { return }
+        let travelled = hypot(location.x - stroke.lastLocation.x, location.y - stroke.lastLocation.y)
         if stroke.straightEnd != nil {
             stroke.straightEnd = point
+            if travelled >= Self.minimumSampleSpacing {
+                stroke.screenLength += travelled
+                stroke.lastLocation = location
+                stroke.raw.append(point)
+            }
+            if let bend = stroke.straightBend, Ink.leavesLine(start: stroke.raw[0], bend: bend, point: point, share: Tokens.shared.ink.straightenReleaseShare) {
+                releaseStraight(at: location)
+            }
             return
         }
-        let travelled = hypot(location.x - stroke.lastLocation.x, location.y - stroke.lastLocation.y)
         guard travelled >= Self.minimumSampleSpacing else { return }
         stroke.screenLength += travelled
         stroke.lastLocation = location
@@ -1235,14 +1272,18 @@ final class InkCanvasView: UIView, UIGestureRecognizerDelegate, UIPencilInteract
 
     private func straightenStroke() {
         guard let stroke, stroke.straightEnd == nil, stroke.shape == nil, stroke.screenLength >= Self.minimumStraightLength else { return }
-        if let shape = ShapeRecognizer.recognize(Ink.smoothStroke(stroke.raw, scale: Double(camera.scale), settings: InkStyle.settings(smoothing: inkSmoothing))) {
+        let smooth = Ink.smoothStroke(stroke.raw, scale: Double(camera.scale), settings: InkStyle.settings(smoothing: inkSmoothing))
+        if let shape = ShapeRecognizer.recognize(smooth) {
             stroke.shape = shape
             stroke.predicted = []
             Haptics.segment()
-            showLive(shape.outlinePoints())
+            showLive(shape.outlinePoints(), isOutline: true)
             return
         }
+        let ink = Tokens.shared.ink
+        guard Ink.isLineLike(smooth, deviationShare: ink.straightenLineDeviation, detourShare: ink.straightenLineDetour) else { return }
         stroke.straightEnd = stroke.raw.last
+        stroke.straightBend = stroke.straightEnd
         stroke.straightShare = 0
         stroke.predicted = []
         Haptics.segment()
@@ -1251,6 +1292,16 @@ final class InkCanvasView: UIView, UIGestureRecognizerDelegate, UIPencilInteract
         let link = CADisplayLink(target: DisplayLinkTarget { [weak self] in self?.stepSnap() }, selector: #selector(DisplayLinkTarget.step))
         link.add(to: .main, forMode: .common)
         snapLink = link
+    }
+
+    private func releaseStraight(at location: CGPoint) {
+        guard let stroke else { return }
+        snapLink?.invalidate()
+        snapLink = nil
+        stroke.straightEnd = nil
+        stroke.straightBend = nil
+        stroke.straightShare = 0
+        restartStill(at: location)
     }
 
     private func stepSnap() {
@@ -1301,13 +1352,13 @@ final class InkCanvasView: UIView, UIGestureRecognizerDelegate, UIPencilInteract
 
     private func updateLiveStroke() {
         if let shape = stroke?.shape {
-            showLive(shape.outlinePoints())
+            showLive(shape.outlinePoints(), isOutline: true)
             return
         }
         showLive(liveStrokePoints())
     }
 
-    private func showLive(_ points: [Point]) {
+    private func showLive(_ points: [Point], isOutline: Bool = false) {
         guard case .ink(let inkTool) = tool else { return }
         let style = InkStyle.tokens(for: inkTool)
         CATransaction.begin()
@@ -1317,7 +1368,7 @@ final class InkCanvasView: UIView, UIGestureRecognizerDelegate, UIPencilInteract
         let color = UIColor(hex: Palette.inkOnPaper(inkColor, style: paperStyle))
         shown.lineWidth = CGFloat(inkWidth) * camera.scale
         shown.strokeColor = (isMarker ? color : color.withAlphaComponent(CGFloat(style.opacity))).cgColor
-        shown.path = StrokePathCache.makePath(points, transform: camera.toScreen)
+        shown.path = isOutline ? StrokePathCache.outlinePath(points, transform: camera.toScreen) : StrokePathCache.makePath(points, transform: camera.toScreen)
         CATransaction.commit()
     }
 
@@ -1578,11 +1629,41 @@ extension InkCanvasView {
         return element
     }
 
+    private func isStraightLine(_ element: Element) -> Bool {
+        element.type == .stroke && element.shape == nil && element.points?.count == 2
+    }
+
+    private func editingLine() -> Element? {
+        guard let editingShapeId, let element = page?.element(withId: editingShapeId), !element.deleted, isStraightLine(element) else { return nil }
+        return element
+    }
+
+    private func edgeHandle(_ edge: ShapeEdge, of bounds: ShapeBounds) -> CGPoint {
+        let screen = camera.toScreen(bounds.middle(of: edge))
+        let offset = Self.shapeEdgeOffset
+        switch edge {
+        case .left: return CGPoint(x: screen.x - offset, y: screen.y)
+        case .right: return CGPoint(x: screen.x + offset, y: screen.y)
+        case .top: return CGPoint(x: screen.x, y: screen.y - offset)
+        case .bottom: return CGPoint(x: screen.x, y: screen.y + offset)
+        }
+    }
+
+    private func edgeTarget(_ edge: ShapeEdge, at location: CGPoint) -> Point {
+        let offset = Self.shapeEdgeOffset
+        switch edge {
+        case .left: return camera.toPage(CGPoint(x: location.x + offset, y: location.y))
+        case .right: return camera.toPage(CGPoint(x: location.x - offset, y: location.y))
+        case .top: return camera.toPage(CGPoint(x: location.x, y: location.y + offset))
+        case .bottom: return camera.toPage(CGPoint(x: location.x, y: location.y - offset))
+        }
+    }
+
     private func shapeElement(at point: Point) -> Element? {
         guard let page else { return nil }
         let reach = Double(Self.shapeTapReach / camera.scale)
         return page.liveElements.reversed().first { element in
-            guard element.shape != nil, let outline = element.points, outline.count > 1 else { return false }
+            guard element.shape != nil || isStraightLine(element), let outline = element.points, outline.count > 1 else { return false }
             if Lasso.contains(outline, point) {
                 return true
             }
@@ -1611,10 +1692,11 @@ extension InkCanvasView {
     }
 
     private func endShapeEditing() {
-        guard editingShapeId != nil || shapeDraft != nil else { return }
-        let hadDraft = shapeDraft != nil
+        guard editingShapeId != nil || shapeDraft != nil || lineDraft != nil else { return }
+        let hadDraft = shapeDraft != nil || lineDraft != nil
         editingShapeId = nil
         shapeDraft = nil
+        lineDraft = nil
         shapeGrab = nil
         radiiPanStart = nil
         showShapeEditing()
@@ -1628,8 +1710,9 @@ extension InkCanvasView {
     private func dropShapeDraft() {
         shapeGrab = nil
         radiiPanStart = nil
-        guard shapeDraft != nil else { return }
+        guard shapeDraft != nil || lineDraft != nil else { return }
         shapeDraft = nil
+        lineDraft = nil
         liveLayer.path = nil
         liveMarkerLayer.path = nil
         showShapeEditing()
@@ -1637,13 +1720,26 @@ extension InkCanvasView {
     }
 
     private func grabbedShapePart(at location: CGPoint) -> ShapeGrab? {
-        guard let shape = editingShape()?.shape else { return nil }
         var best: (grab: ShapeGrab, distance: CGFloat)?
-        func consider(_ grab: ShapeGrab, _ point: Point) {
-            let screen = camera.toScreen(point)
+        func considerScreen(_ grab: ShapeGrab, _ screen: CGPoint) {
             let distance = hypot(screen.x - location.x, screen.y - location.y)
             if distance <= Self.shapeGrabReach, distance < (best?.distance ?? .infinity) {
                 best = (grab, distance)
+            }
+        }
+        func consider(_ grab: ShapeGrab, _ point: Point) {
+            considerScreen(grab, camera.toScreen(point))
+        }
+        if let points = editingLine()?.points {
+            for (index, point) in points.enumerated() {
+                consider(.end(index), point)
+            }
+            return best?.grab
+        }
+        guard let shape = editingShape()?.shape else { return nil }
+        if let box = shape.bounds {
+            for edge in ShapeEdge.allCases {
+                considerScreen(.edge(edge), edgeHandle(edge, of: box))
             }
         }
         for (index, anchor) in shape.anchors.enumerated() {
@@ -1677,6 +1773,13 @@ extension InkCanvasView {
     }
 
     private func dragShape(to location: CGPoint) {
+        if case .end(let index)? = shapeGrab, let points = editingLine()?.points, points.indices.contains(index) {
+            var draft = points
+            draft[index] = Ink.axisSnapped(start: points[1 - index], end: camera.toPage(location), degrees: Tokens.shared.ink.straightenAxisSnapDegrees)
+            lineDraft = draft.map(StrokeGeometry.rounded)
+            showLineDraft()
+            return
+        }
         guard let grab = shapeGrab, let shape = editingShape()?.shape else { return }
         let point = camera.toPage(location)
         switch grab {
@@ -1686,7 +1789,9 @@ extension InkCanvasView {
             shapeDraft = shape.movingHandle(index, to: point)
         case .radius(let index):
             shapeDraft = shape.withRadius(shape.radius(at: index, forHandle: point, inset: shapeInset), at: index)
-        case .allRadii:
+        case .edge(let edge):
+            shapeDraft = shape.resized(edge, to: edgeTarget(edge, at: location))
+        case .allRadii, .end:
             return
         }
         showShapeDraft()
@@ -1723,7 +1828,17 @@ extension InkCanvasView {
     }
 
     private func showShapeDraft() {
-        guard let element = editingShape(), let draft = shapeDraft, let tool = element.tool else { return }
+        guard let element = editingShape(), let draft = shapeDraft else { return }
+        showDraft(draft.outlinePoints(), of: element, isOutline: true)
+    }
+
+    private func showLineDraft() {
+        guard let element = editingLine(), let draft = lineDraft else { return }
+        showDraft(draft, of: element)
+    }
+
+    private func showDraft(_ points: [Point], of element: Element, isOutline: Bool = false) {
+        guard let tool = element.tool else { return }
         let isMarker = tool == .marker
         let shown = isMarker ? liveMarkerLayer : liveLayer
         let style = InkStyle.tokens(for: tool)
@@ -1732,7 +1847,7 @@ extension InkCanvasView {
         CATransaction.setDisableActions(true)
         shown.lineWidth = CGFloat(element.width ?? inkWidth) * camera.scale
         shown.strokeColor = (isMarker ? color : color.withAlphaComponent(CGFloat(style.opacity))).cgColor
-        shown.path = StrokePathCache.makePath(draft.outlinePoints(), transform: camera.toScreen)
+        shown.path = isOutline ? StrokePathCache.outlinePath(points, transform: camera.toScreen) : StrokePathCache.makePath(points, transform: camera.toScreen)
         CATransaction.commit()
         refreshContent()
         showShapeEditing()
@@ -1741,6 +1856,15 @@ extension InkCanvasView {
     private func finishShapeDrag() {
         shapeGrab = nil
         radiiPanStart = nil
+        if let line = editingLine() {
+            guard let draft = lineDraft, draft != line.points else {
+                dropShapeDraft()
+                return
+            }
+            Haptics.landed()
+            onLineEdit?(line.id, draft)
+            return
+        }
         guard let element = editingShape(), let draft = shapeDraft else {
             dropShapeDraft()
             return
@@ -1757,6 +1881,18 @@ extension InkCanvasView {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         defer { CATransaction.commit() }
+        if let line = editingLine(), let points = lineDraft ?? line.points {
+            let anchors = CGMutablePath()
+            let anchorRadius = Self.shapeAnchorRadius
+            for point in points {
+                let screen = camera.toScreen(point)
+                anchors.addEllipse(in: CGRect(x: screen.x - anchorRadius, y: screen.y - anchorRadius, width: anchorRadius * 2, height: anchorRadius * 2))
+            }
+            shapeGuideLayer.path = nil
+            shapeAnchorLayer.path = anchors
+            shapeRadiusLayer.path = nil
+            return
+        }
         guard let element = editingShape(), let shape = shapeDraft ?? element.shape else {
             shapeGuideLayer.path = nil
             shapeAnchorLayer.path = nil
@@ -1789,6 +1925,16 @@ extension InkCanvasView {
                 guide.addLine(to: screen)
                 handles.addLines(between: [CGPoint(x: screen.x, y: screen.y - reach), CGPoint(x: screen.x + reach, y: screen.y), CGPoint(x: screen.x, y: screen.y + reach), CGPoint(x: screen.x - reach, y: screen.y)])
                 handles.closeSubpath()
+            }
+        }
+        if let box = shape.bounds {
+            let length = Self.shapeEdgeHandleLength
+            let thickness = Self.shapeEdgeHandleThickness
+            for edge in ShapeEdge.allCases {
+                let centre = edgeHandle(edge, of: box)
+                let isHorizontal = edge == .left || edge == .right
+                let size = isHorizontal ? CGSize(width: thickness, height: length) : CGSize(width: length, height: thickness)
+                handles.addRoundedRect(in: CGRect(x: centre.x - size.width / 2, y: centre.y - size.height / 2, width: size.width, height: size.height), cornerWidth: thickness / 2, cornerHeight: thickness / 2)
             }
         }
         shapeGuideLayer.path = guide
